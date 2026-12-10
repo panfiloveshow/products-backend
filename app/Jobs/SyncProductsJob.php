@@ -536,6 +536,15 @@ class SyncProductsJob implements ShouldBeUnique, ShouldQueue
             ->preserveConfirmedPrice($existingProduct, $productData);
         $integrationChanged = $integrationId && $existingProduct->integration_id !== $integrationId;
 
+        if ($marketplace === 'ozon' && is_array($productData['ozon_data'] ?? null)) {
+            $forecastSnapshot = $existingProduct->ozon_data['ozon_forecast_api'] ?? null;
+            if ($integrationChanged) {
+                unset($productData['ozon_data']['ozon_forecast_api']);
+            } elseif (is_array($forecastSnapshot)) {
+                $productData['ozon_data']['ozon_forecast_api'] = $forecastSnapshot;
+            }
+        }
+
         // Проверяем есть ли изменения
         $hasChanges = $integrationChanged || $this->hasChanges($existingProduct, $productData);
 
@@ -547,6 +556,12 @@ class SyncProductsJob implements ShouldBeUnique, ShouldQueue
             }
             if (empty($updateData['old_price']) && ! empty($existingProduct->old_price)) {
                 unset($updateData['old_price']);
+            }
+            if ((float) ($updateData['cost_price'] ?? 0) <= 0 && (float) ($existingProduct->cost_price ?? 0) > 0) {
+                unset($updateData['cost_price']);
+            }
+            if (empty($updateData['description']) && ! empty($existingProduct->description)) {
+                unset($updateData['description']);
             }
 
             if ($integrationChanged) {
@@ -594,9 +609,14 @@ class SyncProductsJob implements ShouldBeUnique, ShouldQueue
         if (! isset($updateData['uzum_data']) || ! is_array($updateData['uzum_data'])) {
             return $updateData;
         }
-        $oldDims = $existing->uzum_data['dimensions'] ?? null;
-        if (is_array($oldDims) && empty($updateData['uzum_data']['dimensions'])) {
-            $updateData['uzum_data']['dimensions'] = $oldDims;
+        $old = is_array($existing->uzum_data ?? null) ? $existing->uzum_data : [];
+        if (is_array($old['dimensions'] ?? null) && empty($updateData['uzum_data']['dimensions'])) {
+            $updateData['uzum_data']['dimensions'] = $old['dimensions'];
+        }
+        foreach (['logistics_fee_per_unit', 'seller_profit', 'seller_profit_total_30d', 'purchase_price'] as $key) {
+            if (($updateData['uzum_data'][$key] ?? null) === null && isset($old[$key])) {
+                $updateData['uzum_data'][$key] = $old[$key];
+            }
         }
         return $updateData;
     }
@@ -715,6 +735,8 @@ class SyncProductsJob implements ShouldBeUnique, ShouldQueue
             'stock',
             'barcode',
             'description',
+            'url',
+            'characteristics',
             'images',
             'category',
             'brand',

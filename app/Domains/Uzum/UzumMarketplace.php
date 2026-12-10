@@ -7,6 +7,7 @@ use App\Domains\Uzum\Api\FinanceApi;
 use App\Domains\Uzum\Api\ProductsApi;
 use App\Domains\Uzum\Api\UzumClient;
 use App\Models\Integration;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -165,14 +166,30 @@ class UzumMarketplace implements MarketplaceInterface
         $page = 0;
         $size = 100;
         $guard = 0;
+        $cabinetToken = trim((string) ($this->credentials['cabinet_access_token'] ?? ''));
+        $cabinetBaseUrl = rtrim(
+            trim((string) ($this->credentials['cabinet_base_url'] ?? config('services.uzum.cabinet_base_url', 'https://api-business.uzum.uz'))),
+            '/'
+        );
+        /** @var array<int, ?string> $descriptionCache */
+        $descriptionCache = [];
 
         do {
             $batch = $this->products->getProducts($shopId, $page, $size);
             $cards = $batch['productList'] ?? [];
 
             foreach ($cards as $card) {
+                $description = null;
+                $pid = isset($card['productId']) && is_numeric($card['productId']) ? (int) $card['productId'] : 0;
+                if ($cabinetToken !== '' && $pid > 0) {
+                    if (! array_key_exists($pid, $descriptionCache)) {
+                        $descriptionCache[$pid] = $this->fetchCabinetProductDescription($cabinetBaseUrl, $cabinetToken, $shopId, $pid);
+                    }
+                    $description = $descriptionCache[$pid];
+                }
+
                 foreach (($card['skuList'] ?? []) as $sku) {
-                    $row = $this->mapSkuToProduct($card, $sku, $shopId);
+                    $row = $this->mapSkuToProduct($card, $sku, $shopId, $description);
                     if ($row !== null) {
                         $result[] = $row;
                     }
@@ -251,7 +268,7 @@ class UzumMarketplace implements MarketplaceInterface
      *
      * @return array<string, mixed>|null
      */
-    private function mapSkuToProduct(array $card, array $sku, int $shopId): ?array
+    private function mapSkuToProduct(array $card, array $sku, int $shopId, ?string $cabinetDescription = null): ?array
     {
         $skuId = $sku['skuId'] ?? null;
         // trim обязателен: продавцы вводят артикул с ведущим/хвостовым пробелом,
@@ -279,6 +296,12 @@ class UzumMarketplace implements MarketplaceInterface
         ], fn ($v) => $v !== null) : [];
 
         $image = $card['image'] ?? $card['previewImg'] ?? $sku['previewImage'] ?? null;
+        $productId = isset($card['productId']) && is_numeric($card['productId']) ? (int) $card['productId'] : null;
+        $commission = isset($sku['commission'])
+            ? (float) $sku['commission']
+            : (isset($card['commissionDto']['minCommission']) ? (float) $card['commissionDto']['minCommission'] : (isset($card['commission']) ? (float) $card['commission'] : null));
+
+        $characteristics = $this->buildCharacteristics($card, $sku, $dimensions, $quantityActive, $quantityFbs, $commission);
 
         return [
             'sku' => (string) $code,
@@ -296,14 +319,16 @@ class UzumMarketplace implements MarketplaceInterface
             'category' => $card['category'] ?? null,
             'brand' => null,
             'images' => $image ? [$image] : [],
-            'description' => null,
+            'description' => $cabinetDescription,
+            'url' => $productId ? "https://uzum.uz/ru/product/{$productId}" : null,
+            'characteristics' => $characteristics !== [] ? $characteristics : null,
             'rating' => is_numeric($card['rating'] ?? null) ? (float) $card['rating'] : null,
             'reviews_count' => isset($card['feedbackQuantity']) && is_numeric($card['feedbackQuantity']) ? (int) $card['feedbackQuantity'] : 0,
             'depth' => $dimensions['depth'] ?? null,
             'width' => $dimensions['width'] ?? null,
             'height' => $dimensions['height'] ?? null,
             'weight' => $dimensions['weight'] ?? null,
-            'commission' => isset($sku['commission']) ? (float) $sku['commission'] : ($card['commissionDto']['minCommission'] ?? $card['commission'] ?? null),
+            'commission' => $commission,
             'avg_daily_sales' => isset($sku['avgdsales']) && is_numeric($sku['avgdsales']) ? (float) $sku['avgdsales'] : null,
             'turnover_days' => isset($sku['turnover']) && is_numeric($sku['turnover']) ? (float) $sku['turnover'] : null,
             'fulfillment_type' => $quantityFbs > 0 && $quantityActive === 0 ? 'FBS' : 'FBO',
@@ -346,5 +371,147 @@ class UzumMarketplace implements MarketplaceInterface
                 'seller_item_code' => $sku['sellerItemCode'] ?? null,
             ], fn ($v) => $v !== null),
         ];
+    }
+
+    /**
+     * Собрать структурированный список характеристик из реальных полей Uzum OpenAPI.
+     *
+     * @param  array<string, mixed>  $card
+     * @param  array<string, mixed>  $sku
+     * @param  array<string, float>  $dimensions
+     * @return array<int, array{name: string, value: string}>
+     */
+    private function buildCharacteristics(
+        array $card,
+        array $sku,
+        array $dimensions,
+        int $quantityActive,
+        int $quantityFbs,
+        ?float $commission
+    ): array {
+        $items = [];
+        $seen = [];
+
+        $push = static function (string $name, ?string $value) use (&$items, &$seen): void {
+            $n = trim($name);
+            $v = trim((string) ($value ?? ''));
+            if ($n === '' || $v === '') {
+                return;
+            }
+            $key = mb_strtolower($n);
+            if (isset($seen[$key])) {
+                return;
+            }
+            $seen[$key] = true;
+            $items[] = ['name' => $n, 'value' => $v];
+        };
+
+        if (is_array($sku['characteristicsList'] ?? null)) {
+            foreach ($sku['characteristicsList'] as $char) {
+                if (! is_array($char)) {
+                    continue;
+                }
+                $titleObj = $char['characteristicTitle'] ?? $char['title'] ?? null;
+                $valueObj = $char['characteristicValue'] ?? $char['value'] ?? null;
+
+                $title = is_array($titleObj)
+                    ? (string) ($titleObj['ru'] ?? $titleObj['uz'] ?? '')
+                    : (string) ($titleObj ?? '');
+                $val = is_array($valueObj)
+                    ? (string) ($valueObj['ru'] ?? $valueObj['uz'] ?? '')
+                    : (string) ($valueObj ?? '');
+
+                $push($title, $val);
+            }
+        }
+
+        if (! empty($sku['barcode'])) {
+            $push('Штрихкод', (string) $sku['barcode']);
+        }
+        if (! empty($sku['ikpu'])) {
+            $push('ИКПУ', (string) $sku['ikpu']);
+        }
+        if ($quantityActive > 0 && $quantityFbs > 0) {
+            $push('Тип доставки', "FBO ({$quantityActive} шт) + FBS ({$quantityFbs} шт)");
+        } elseif ($quantityFbs > 0) {
+            $push('Тип доставки', 'FBS');
+        } else {
+            $push('Тип доставки', 'FBO');
+        }
+        if (isset($dimensions['depth'], $dimensions['width'], $dimensions['height'])) {
+            $push(
+                'Габариты (Д×Ш×В)',
+                sprintf('%g × %g × %g мм', $dimensions['depth'], $dimensions['width'], $dimensions['height'])
+            );
+        }
+        if (isset($dimensions['weight'])) {
+            $push('Вес', sprintf('%g г', $dimensions['weight']));
+        }
+        if (! empty($sku['dimensionalGroup'])) {
+            $dimGroupMap = [
+                'SGT' => 'СГТ (среднегабаритный)',
+                'MGT' => 'МГТ (малогабаритный)',
+                'KGT' => 'КГТ (крупногабаритный)',
+            ];
+            $rawGroup = strtoupper((string) $sku['dimensionalGroup']);
+            $push('Размерная группа', $dimGroupMap[$rawGroup] ?? (string) $sku['dimensionalGroup']);
+        }
+        if ($commission !== null && $commission > 0) {
+            $push('Комиссия Uzum', rtrim(rtrim(number_format($commission, 2, '.', ''), '0'), '.').'%');
+        }
+        if (! empty($card['productId'])) {
+            $push('ID товара Uzum', (string) $card['productId']);
+        }
+
+        return $items;
+    }
+
+    /**
+     * Получить полное описание карточки через Контур B (API кабинета продавца),
+     * если подключена активная сессия кабинета. Мягко возвращает null при отказе.
+     */
+    private function fetchCabinetProductDescription(string $baseUrl, string $cabinetToken, int $shopId, int $productId): ?string
+    {
+        try {
+            $response = Http::withHeaders([
+                'Authorization' => 'Bearer '.$cabinetToken,
+                'Accept' => 'application/json',
+                'User-Agent' => 'Sellico-Uzum/1.0',
+            ])->connectTimeout(5)->timeout(10)->get(
+                "{$baseUrl}/api/seller/shop/{$shopId}/product",
+                ['productId' => $productId]
+            );
+
+            if (! $response->successful()) {
+                return null;
+            }
+
+            $json = $response->json();
+            $payload = is_array($json) ? ($json['payload'] ?? $json['data'] ?? $json) : [];
+            if (! is_array($payload)) {
+                return null;
+            }
+
+            $raw = $payload['description'] ?? $payload['shortDescription'] ?? null;
+            if (is_array($raw)) {
+                $raw = $raw['ru'] ?? $raw['uz'] ?? null;
+            }
+            if (! is_string($raw) || trim($raw) === '') {
+                return null;
+            }
+
+            $clean = trim(html_entity_decode(strip_tags(str_replace(['<br>', '<br/>', '<br />', '</p>', '</li>'], "\n", $raw)), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            $clean = preg_replace("/\n{3,}/", "\n\n", $clean) ?? $clean;
+
+            return $clean !== '' ? $clean : null;
+        } catch (\Throwable $e) {
+            Log::debug('Uzum Contour B product description fetch skipped', [
+                'shop_id' => $shopId,
+                'product_id' => $productId,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
     }
 }

@@ -204,8 +204,17 @@ class UnitEconomicsSynchronizer
                     if ((float) ($ud['purchase_price'] ?? 0) <= 0 && (float) ($fin['cost_per_unit'] ?? 0) > 0) {
                         $ud['purchase_price'] = (float) $fin['cost_per_unit'];
                     }
-                    $product->forceFill(['uzum_data' => $ud])->saveQuietly();
+                    $attrs = ['uzum_data' => $ud];
+                    // Подтягиваем закупочную цену из /v1/finance/orders в products.cost_price,
+                    // если на товаре ещё 0 (не перезаписываем заданную вручную себестоимость).
+                    if ((float) ($product->cost_price ?? 0) <= 0 && (float) ($fin['cost_per_unit'] ?? 0) > 0) {
+                        $attrs['cost_price'] = round((float) $fin['cost_per_unit'], 2);
+                    }
+                    $product->forceFill($attrs)->saveQuietly();
                     $product->setAttribute('uzum_data', $ud);
+                    if (isset($attrs['cost_price'])) {
+                        $product->setAttribute('cost_price', $attrs['cost_price']);
+                    }
                 }
                 $this->info('  Uzum finance: обогащено товаров из '.count($financeByProduct).' productId');
             } catch (\Throwable $e) {
@@ -2047,6 +2056,8 @@ class UnitEconomicsSynchronizer
                     ? strtoupper($forceFulfillmentType)
                     : strtoupper($inventory?->fulfillment_type ?? 'FBO');
                 $data['fulfillment_type'] = $fulfillmentType;
+                $data['ozon_forecast'] = app(\App\Services\Ozon\OzonForecastEvidence::class)
+                    ->contextForProduct($product, $integrationSettings, $fulfillmentType);
 
                 // === НАЛОГОВАЯ БАЗА: фактическая цена продажи («реализовано со скидкой») ===
                 // Ozon даёт скидки за счёт продавца (компенсируя «Баллами за скидки»), поэтому
