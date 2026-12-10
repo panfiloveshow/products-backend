@@ -28,8 +28,10 @@ class UzumMarketplace implements MarketplaceInterface
 
     public function __construct(array $credentials = [], ?Integration $integration = null)
     {
-        $apiKey = $credentials['api_key'] ?? config('services.uzum.api_key');
-        $this->credentials = $credentials;
+        $resolved = $integration?->resolveCredentials() ?? [];
+        $merged = array_merge($resolved, array_filter($credentials, fn ($v) => $v !== null && $v !== ''));
+        $apiKey = $merged['api_key'] ?? config('services.uzum.api_key');
+        $this->credentials = $merged;
         $this->client = new UzumClient($apiKey);
         $this->products = new ProductsApi($this->client);
         $this->finance = new FinanceApi($this->client);
