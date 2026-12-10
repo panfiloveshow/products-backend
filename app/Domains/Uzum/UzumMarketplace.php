@@ -28,8 +28,10 @@ class UzumMarketplace implements MarketplaceInterface
 
     public function __construct(array $credentials = [], ?Integration $integration = null)
     {
-        $apiKey = $credentials['api_key'] ?? config('services.uzum.api_key');
-        $this->credentials = $credentials;
+        $resolved = $integration?->resolveCredentials() ?? [];
+        $merged = array_merge($resolved, array_filter($credentials, fn ($v) => $v !== null && $v !== ''));
+        $apiKey = $merged['api_key'] ?? config('services.uzum.api_key');
+        $this->credentials = $merged;
         $this->client = new UzumClient($apiKey);
         $this->products = new ProductsApi($this->client);
         $this->finance = new FinanceApi($this->client);
@@ -296,6 +298,14 @@ class UzumMarketplace implements MarketplaceInterface
             'images' => $image ? [$image] : [],
             'description' => null,
             'rating' => is_numeric($card['rating'] ?? null) ? (float) $card['rating'] : null,
+            'reviews_count' => isset($card['feedbackQuantity']) && is_numeric($card['feedbackQuantity']) ? (int) $card['feedbackQuantity'] : 0,
+            'depth' => $dimensions['depth'] ?? null,
+            'width' => $dimensions['width'] ?? null,
+            'height' => $dimensions['height'] ?? null,
+            'weight' => $dimensions['weight'] ?? null,
+            'commission' => isset($sku['commission']) ? (float) $sku['commission'] : ($card['commissionDto']['minCommission'] ?? $card['commission'] ?? null),
+            'avg_daily_sales' => isset($sku['avgdsales']) && is_numeric($sku['avgdsales']) ? (float) $sku['avgdsales'] : null,
+            'turnover_days' => isset($sku['turnover']) && is_numeric($sku['turnover']) ? (float) $sku['turnover'] : null,
             'fulfillment_type' => $quantityFbs > 0 && $quantityActive === 0 ? 'FBS' : 'FBO',
             'marketplace' => 'uzum',
             // Полный набор полей SkuForTable + расширенные поля живого OpenAPI.

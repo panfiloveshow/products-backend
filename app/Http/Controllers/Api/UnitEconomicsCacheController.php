@@ -2797,11 +2797,17 @@ class UnitEconomicsCacheController extends Controller
 
         // Базовые данные из кэша
         $data = $cache->toArray();
-        $sourceData = $cache->marketplace === 'wildberries' ? ($product?->wb_data ?? []) : ($product?->ozon_data ?? []);
+        $sourceData = match ($cache->marketplace) {
+            'wildberries' => $product?->wb_data ?? [],
+            'uzum' => $product?->uzum_data ?? [],
+            default => $product?->ozon_data ?? [],
+        };
         $data['price_sync_error_code'] = $sourceData['price_sync_error_code'] ?? ($cache->marketplace_data['price_sync_error_code'] ?? null);
         $data['calculation_error_code'] = $cache->marketplace_data['calculation_error_code'] ?? null;
-        $data['price_is_stale'] = $data['price_sync_error_code'] !== null || $data['calculation_error_code'] !== null
-            || ! $cache->price_observed_at || (int) $cache->source_version < (int) ($sourceData['price_version'] ?? 0);
+        $data['price_is_stale'] = $cache->marketplace === 'uzum'
+            ? ($data['price_sync_error_code'] !== null || $data['calculation_error_code'] !== null)
+            : ($data['price_sync_error_code'] !== null || $data['calculation_error_code'] !== null
+                || ! $cache->price_observed_at || (int) $cache->source_version < (int) ($sourceData['price_version'] ?? 0));
 
         // Убираем relation чтобы не дублировать
         unset($data['product']);
@@ -2826,14 +2832,16 @@ class UnitEconomicsCacheController extends Controller
             ?? ($product?->uzum_data['preview_image'] ?? null)
             ?? null;
 
-        // Uzum: габаритная группа (KGT/малогабарит...). Числовых габаритов посылки
-        // Uzum seller API не отдаёт — только эту группу; логистику считает у себя.
+        // Uzum: прямые данные OpenAPI (skuDimension, dimensionalGroup, sellerProfit per-unit, платное хранение).
         if ($cache->marketplace === 'uzum') {
             $data['dimensional_group'] = $product?->uzum_data['dimensional_group'] ?? null;
             // ID товара/SKU Uzum: по артикулу продавца в кабинете искать нельзя,
             // менеджерам нужен идентификатор Uzum рядом с артикулом.
             $data['uzum_product_id'] = $product?->uzum_data['product_id'] ?? null;
             $data['uzum_sku_id'] = $product?->uzum_data['sku_id'] ?? $product?->marketplace_id ?? null;
+            $data['seller_profit_api'] = $product?->uzum_data['seller_profit']
+                ?? ($marketplaceData['seller_profit_api'] ?? null);
+            $data['paid_storage_daily'] = $product?->uzum_data['paid_storage_amount'] ?? null;
         }
 
         // Добавляем поля для совместимости с v1
@@ -2844,13 +2852,25 @@ class UnitEconomicsCacheController extends Controller
             ?? ($data['marketplace_data']['chargeable_volume_liters'] ?? null)
             ?? ($cache->volume_liters !== null ? max((float) $cache->volume_liters, (float) (($volumeWeight ?? 0) * 5)) : null);
 
-        // Габариты как объект
+        // Габариты как объект (для Uzum фолбэк на product/uzum_data['dimensions'], если кэш старее синка)
+        $uzumDims = $cache->marketplace === 'uzum' && is_array($product?->uzum_data['dimensions'] ?? null)
+            ? $product->uzum_data['dimensions']
+            : [];
+        $dimLength = $cache->depth ?? $product?->depth ?? ($uzumDims['depth'] ?? null);
+        $dimWidth = $cache->width ?? $product?->width ?? ($uzumDims['width'] ?? null);
+        $dimHeight = $cache->height ?? $product?->height ?? ($uzumDims['height'] ?? null);
+        $dimWeight = $cache->weight ?? $product?->weight ?? ($uzumDims['weight'] ?? null);
+        $dimVolume = $cache->volume_liters ?? (
+            ($dimLength > 0 && $dimWidth > 0 && $dimHeight > 0)
+                ? ((float) $dimLength * (float) $dimWidth * (float) $dimHeight) / 1000000
+                : null
+        );
         $data['dimensions'] = [
-            'length' => $cache->depth ? number_format((float) $cache->depth, 2, '.', '') : null,
-            'width' => $cache->width ? number_format((float) $cache->width, 2, '.', '') : null,
-            'height' => $cache->height ? number_format((float) $cache->height, 2, '.', '') : null,
-            'weight' => $cache->weight ? number_format((float) $cache->weight, 2, '.', '') : null,
-            'volume' => $cache->volume_liters ? number_format((float) $cache->volume_liters, 4, '.', '') : null,
+            'length' => $dimLength ? number_format((float) $dimLength, 2, '.', '') : null,
+            'width' => $dimWidth ? number_format((float) $dimWidth, 2, '.', '') : null,
+            'height' => $dimHeight ? number_format((float) $dimHeight, 2, '.', '') : null,
+            'weight' => $dimWeight ? number_format((float) $dimWeight, 2, '.', '') : null,
+            'volume' => $dimVolume ? number_format((float) $dimVolume, 4, '.', '') : null,
             'volume_weight' => $volumeWeight !== null ? number_format((float) $volumeWeight, 4, '.', '') : null,
             'chargeable_volume' => $chargeableVolumeLiters !== null ? number_format((float) $chargeableVolumeLiters, 4, '.', '') : null,
         ];

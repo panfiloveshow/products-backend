@@ -88,11 +88,14 @@ class SyncProductsJob implements ShouldBeUnique, ShouldQueue
         }
 
         try {
-            // Получаем credentials из SyncLog (зашифрованы в БД)
+            // Получаем credentials из SyncLog (зашифрованы в БД), фолбэк — из модели Integration
             $credentials = $this->syncLog->credentials ?? [];
             $integration = $this->syncLog->integration_id
                 ? \App\Models\Integration::find($this->syncLog->integration_id)
                 : null;
+            if (empty($credentials) && $integration !== null) {
+                $credentials = $integration->resolveCredentials();
+            }
 
             // Создаём сервис маркетплейса с credentials
             $marketplace = in_array($this->syncLog->marketplace, ['wildberries', 'ozon', 'yandex', 'yandex_market', 'uzum'], true)
@@ -761,6 +764,7 @@ class SyncProductsJob implements ShouldBeUnique, ShouldQueue
             'wildberries' => 'wb_data',
             'ozon' => 'ozon_data',
             'yandex', 'yandex_market' => 'yandex_data',
+            'uzum' => 'uzum_data',
             default => null,
         };
 

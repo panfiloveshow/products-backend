@@ -77,6 +77,12 @@ class UzumMarketplaceDirectApiTest extends TestCase
         $products = $mp->getProducts();
 
         $this->assertCount(1, $products);
+        $this->assertSame(147.0, $products[0]['depth']);
+        $this->assertSame(111.0, $products[0]['width']);
+        $this->assertSame(36.0, $products[0]['height']);
+        $this->assertSame(315.0, $products[0]['weight']);
+        $this->assertSame(5.5, $products[0]['commission']);
+        $this->assertSame(0.5, $products[0]['avg_daily_sales']);
         $uzum = $products[0]['uzum_data'];
         $this->assertSame(93581, $uzum['shop_id']);
         $this->assertSame([
@@ -105,6 +111,7 @@ class UzumMarketplaceDirectApiTest extends TestCase
                 'orderItems' => [
                     [
                         'productId' => 2314477,
+                        'status' => 'PROCESSING',
                         'sellPrice' => 36640,
                         'amount' => 2,
                         'amountReturns' => 0,
@@ -112,6 +119,17 @@ class UzumMarketplaceDirectApiTest extends TestCase
                         'logisticDeliveryFee' => 10500,
                         'purchasePrice' => 20000,
                         'sellerProfit' => 55086,
+                    ],
+                    [
+                        'productId' => 2314477,
+                        'status' => 'CANCELED',
+                        'sellPrice' => 36640,
+                        'amount' => 0,
+                        'amountReturns' => 1,
+                        'commission' => 0,
+                        'logisticDeliveryFee' => 0,
+                        'purchasePrice' => 20000,
+                        'sellerProfit' => 0,
                     ],
                 ],
             ], 200),
@@ -145,6 +163,9 @@ class UzumMarketplaceDirectApiTest extends TestCase
 
         $this->assertSame(73280.0, $orders[2314477]['revenue']);
         $this->assertSame(5250.0, $orders[2314477]['logistics_per_unit']);
+        $this->assertSame(27543.0, $orders[2314477]['seller_profit_per_unit']);
+        $this->assertSame(20000.0, $orders[2314477]['cost_per_unit']);
+        $this->assertSame(1, $orders[2314477]['returns']);
         $this->assertSame(14460.0, $expenses['storage']);
         $this->assertSame(14460.0, $expenses['total']);
 

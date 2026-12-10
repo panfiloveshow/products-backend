@@ -20,7 +20,7 @@ class FinanceApi
     /**
      * Агрегировать финансы по productId за период.
      *
-     * @return array<int, array{units:int, returns:int, revenue:float, commission:float, logistics:float, cost:float, seller_profit:float, logistics_per_unit:float, cost_per_unit:float}>
+     * @return array<int, array{units:int, returns:int, revenue:float, commission:float, logistics:float, cost:float, seller_profit:float, logistics_per_unit:float, commission_per_unit:float, seller_profit_per_unit:float, cost_per_unit:float}>
      *   ключ — productId
      */
     public function aggregateOrdersByProduct(int $shopId, int $dateFromMs, int $dateToMs): array
@@ -48,16 +48,32 @@ class FinanceApi
                 if ($pid <= 0) {
                     continue;
                 }
+                $status = strtoupper(trim((string) ($it['status'] ?? '')));
                 $amount = (int) ($it['amount'] ?? 0);
+                $returns = (int) ($it['amountReturns'] ?? 0);
+
+                // Отменённые позиции (status=CANCELED / amount=0) не должны искажать среднюю логистику/прибыль.
+                if (in_array($status, ['CANCELED', 'CANCELLED'], true) || $amount <= 0) {
+                    if ($returns > 0 && isset($acc[$pid])) {
+                        $acc[$pid]['returns'] = ($acc[$pid]['returns'] ?? 0) + $returns;
+                    }
+                    continue;
+                }
+
                 // В живом API поле называется sellPrice (в Swagger-описании встречалось sellerPrice).
                 $unitPrice = (float) ($it['sellPrice'] ?? $it['sellerPrice'] ?? 0);
+                $purchasePrice = (float) ($it['purchasePrice'] ?? 0);
+
                 $a = &$acc[$pid];
                 $a['units'] = ($a['units'] ?? 0) + $amount;
-                $a['returns'] = ($a['returns'] ?? 0) + (int) ($it['amountReturns'] ?? 0);
+                $a['returns'] = ($a['returns'] ?? 0) + $returns;
                 $a['revenue'] = ($a['revenue'] ?? 0) + ($unitPrice * $amount);
                 $a['commission'] = ($a['commission'] ?? 0) + (float) ($it['commission'] ?? 0);
                 $a['logistics'] = ($a['logistics'] ?? 0) + (float) ($it['logisticDeliveryFee'] ?? 0);
-                $a['cost'] = ($a['cost'] ?? 0) + (float) ($it['purchasePrice'] ?? 0) * $amount;
+                if ($purchasePrice > 0) {
+                    $a['cost'] = ($a['cost'] ?? 0) + ($purchasePrice * $amount);
+                    $a['cost_units'] = ($a['cost_units'] ?? 0) + $amount;
+                }
                 $a['seller_profit'] = ($a['seller_profit'] ?? 0) + (float) ($it['sellerProfit'] ?? 0);
                 unset($a);
             }
@@ -70,8 +86,12 @@ class FinanceApi
         // Производные per-unit показатели
         foreach ($acc as $pid => $v) {
             $units = max(1, (int) ($v['units'] ?? 0));
+            $costUnits = (int) ($v['cost_units'] ?? 0);
             $acc[$pid]['logistics_per_unit'] = round(($v['logistics'] ?? 0) / $units, 2);
-            $acc[$pid]['cost_per_unit'] = round(($v['cost'] ?? 0) / $units, 2);
+            $acc[$pid]['commission_per_unit'] = round(($v['commission'] ?? 0) / $units, 2);
+            $acc[$pid]['seller_profit_per_unit'] = round(($v['seller_profit'] ?? 0) / $units, 2);
+            $acc[$pid]['cost_per_unit'] = $costUnits > 0 ? round(($v['cost'] ?? 0) / $costUnits, 2) : 0.0;
+            unset($acc[$pid]['cost_units']);
         }
 
         return $acc;
