@@ -1140,9 +1140,13 @@ class UnitEconomicsCacheService
             if ($uzumDailyStorage <= 0) {
                 $uzumDailyStorage = $uzumPricePerDay * $uzumStock; // фолбэк, если paidStorageAmount пуст
             }
-            $storageCost = (strtoupper($fulfillmentType) === 'FBO' && $uzumPstorage && $uzumAvgDailySales > 0)
-                ? $uzumDailyStorage / $uzumAvgDailySales
-                : 0.0;
+            if (strtoupper($fulfillmentType) === 'FBO' && $uzumPstorage) {
+                $storageCost = $uzumAvgDailySales > 0
+                    ? $uzumDailyStorage / $uzumAvgDailySales
+                    : ($uzumPricePerDay > 0 ? $uzumPricePerDay * 30 : 0.0);
+            } else {
+                $storageCost = 0.0;
+            }
             // Логистический сбор Uzum. Приоритет — факт из finance API (logisticDeliveryFee);
             // если его нет (нет продаж) — считаем по тарифу от объёма (документация Uzum):
             // 1-й литр 5250 сум, каждый следующий +250 сум. FBS/FBO одинаково; DBS/EDBS — без сбора
@@ -1307,11 +1311,14 @@ class UnitEconomicsCacheService
                 'markup_rule_reason_label' => $markupRuleReasonLabel,
                 'sales_7_days' => $sales7Days,
                 'profile_data_sources' => $profileDataSources,
-                'is_premium' => (bool) ($integration?->is_premium ?? false),
-                'premium_mode' => ($integration?->is_premium ?? false) ? 'premium' : 'fallback',
-                'premium_recommendation' => ($integration?->is_premium ?? false)
-                    ? null
-                    : 'Подключите Premium Ozon, чтобы получать точные данные по кластерам спроса и локальности.',
+                'is_premium' => $marketplace === 'ozon' ? (bool) ($integration?->is_premium ?? false) : false,
+                'premium_mode' => $marketplace === 'ozon'
+                    ? (($integration?->is_premium ?? false) ? 'premium' : 'fallback')
+                    : null,
+                'premium_recommendation' => ($marketplace === 'ozon' && ! ($integration?->is_premium ?? false))
+                    ? 'Подключите Premium Ozon, чтобы получать точные данные по кластерам спроса и локальности.'
+                    : null,
+                'seller_profit_api' => $marketplace === 'uzum' ? ($marketplaceData['seller_profit'] ?? null) : null,
                 'shipping_routes' => $shippingRoutes ?? [],
                 'active_fixation' => $activeFixation,
                 'turnover_days' => (int) ($existingUE?->turnover_days ?? 30),
@@ -1455,8 +1462,12 @@ class UnitEconomicsCacheService
             'product_name' => $result->productName ?? $product->name,
             'marketplace' => $result->marketplace,
             'source_version' => (int) (($product->marketplace === 'wildberries' ? $product->wb_data : $product->ozon_data)['price_version'] ?? 0),
-            'price_observed_at' => ($product->marketplace === 'wildberries' ? $product->wb_data : $product->ozon_data)['price_observed_at'] ?? null,
-            'price_source' => ($product->marketplace === 'wildberries' ? $product->wb_data : $product->ozon_data)['price_source'] ?? null,
+            'price_observed_at' => $result->marketplace === 'uzum'
+                ? ($product->updated_at ?? now())
+                : (($product->marketplace === 'wildberries' ? $product->wb_data : $product->ozon_data)['price_observed_at'] ?? null),
+            'price_source' => $result->marketplace === 'uzum'
+                ? 'uzum_openapi'
+                : (($product->marketplace === 'wildberries' ? $product->wb_data : $product->ozon_data)['price_source'] ?? null),
             'marketplace_data' => array_merge(
                 is_array($extra) ? $extra : [],
                 is_array($result->metadata ?? null) ? $result->metadata : [],
@@ -1503,8 +1514,9 @@ class UnitEconomicsCacheService
                     'sales_7_days' => $extra['sales_7_days'] ?? null,
                     'profile_data_sources' => $extra['profile_data_sources'] ?? [],
                     'is_premium' => $extra['is_premium'] ?? false,
-                    'premium_mode' => $extra['premium_mode'] ?? 'fallback',
+                    'premium_mode' => $extra['premium_mode'] ?? null,
                     'premium_recommendation' => $extra['premium_recommendation'] ?? null,
+                    'seller_profit_api' => $extra['seller_profit_api'] ?? null,
                     'profit_min' => round(min($profitRangeValues), 2),
                     'profit_base' => round($netProfit, 2),
                     'profit_max' => round(max($profitRangeValues), 2),

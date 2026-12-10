@@ -761,6 +761,7 @@ class SyncProductsJob implements ShouldBeUnique, ShouldQueue
             'wildberries' => 'wb_data',
             'ozon' => 'ozon_data',
             'yandex', 'yandex_market' => 'yandex_data',
+            'uzum' => 'uzum_data',
             default => null,
         };
 

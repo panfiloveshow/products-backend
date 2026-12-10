@@ -199,7 +199,8 @@ class UnitEconomicsSynchronizer
                         continue;
                     }
                     $ud['logistics_fee_per_unit'] = (float) ($fin['logistics_per_unit'] ?? 0);
-                    $ud['seller_profit'] = $fin['seller_profit'] ?? null;
+                    $ud['seller_profit'] = $fin['seller_profit_per_unit'] ?? null;
+                    $ud['seller_profit_total_30d'] = $fin['seller_profit'] ?? null;
                     if ((float) ($ud['purchase_price'] ?? 0) <= 0 && (float) ($fin['cost_per_unit'] ?? 0) > 0) {
                         $ud['purchase_price'] = (float) $fin['cost_per_unit'];
                     }
@@ -2473,13 +2474,24 @@ class UnitEconomicsSynchronizer
                 // Продажи: quantitySold за весь период (Phase 1; нет окна 30д в продуктовом эндпоинте).
                 $data['sales_count'] = (int) ($uzumData['quantity_sold'] ?? $data['sales_count'] ?? 0);
 
-                // Хранение Uzum: суточная ставка/шт × дни сверх бесплатного лимита
-                // (turnover − free_storage_days). Только FBO + платное.
-                $uzFreeDays = (float) config('services.uzum.free_storage_days', 30);
-                $uzPaidDays = max(0.0, (float) ($uzumData['turnover'] ?? 0) - $uzFreeDays);
-                $data['storage_cost'] = ((bool) ($uzumData['pstorage'] ?? false))
-                    ? (float) ($uzumData['paid_storage_price_item'] ?? 0) * $uzPaidDays
-                    : 0.0;
+                // Хранение Uzum на 1 проданную единицу (единая формула с UnitEconomicsCacheService):
+                // суточное хранение всего остатка ÷ среднесуточные продажи. При нулевых продажах
+                // и платном хранении — 30-дневная ставка за 1 шт, чтобы не скрывать платное хранение.
+                $uzPstorage = (bool) ($uzumData['pstorage'] ?? false);
+                $uzPricePerDay = (float) ($uzumData['paid_storage_price_item'] ?? 0);
+                $uzStock = (float) ($uzumData['quantity_active'] ?? 0);
+                $uzAvgDailySales = (float) ($uzumData['avgd_sales'] ?? 0);
+                $uzDailyStorage = (float) ($uzumData['paid_storage_amount'] ?? 0);
+                if ($uzDailyStorage <= 0 && $uzPricePerDay > 0 && $uzStock > 0) {
+                    $uzDailyStorage = $uzPricePerDay * $uzStock;
+                }
+                if ($fulfillmentType === 'FBO' && $uzPstorage) {
+                    $data['storage_cost'] = $uzAvgDailySales > 0
+                        ? round($uzDailyStorage / $uzAvgDailySales, 2)
+                        : round($uzPricePerDay * 30, 2);
+                } else {
+                    $data['storage_cost'] = 0.0;
+                }
 
                 // Логистический сбор Uzum (per unit) — из finance API (обогащено выше).
                 $data['logistics_fee_per_unit'] = (float) ($uzumData['logistics_fee_per_unit'] ?? 0);
