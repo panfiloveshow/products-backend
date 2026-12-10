@@ -25,7 +25,6 @@ use App\Http\Controllers\Api\SupplyPlanController;
 use App\Http\Controllers\Api\SupplyRecommendationController;
 use App\Http\Controllers\Api\UnitEconomicsCacheController;
 use App\Http\Controllers\Api\UnitEconomicsController;
-use App\Http\Controllers\Api\UzumExtensionController;
 use App\Http\Controllers\Api\WbBarcodeCostController;
 use App\Http\Controllers\Api\WbWebhookController;
 use App\Http\Controllers\Api\WildberriesSppSyncController;
@@ -233,38 +232,6 @@ Route::prefix('integrations')->middleware('sellico.permission')->group(function 
 Route::match(['GET', 'POST'], 'integrations/{id}/sync', [IntegrationController::class, 'sync'])
     ->middleware('sellico.permission')
     ->name('integrations.sync.direct');
-
-// Приём данных из браузерного расширения Uzum (ТЗ §17.1). Это ЗАПИСЬ данных продавца,
-// поэтому требуем аутентификацию вызывающего: sellico.permission (token+workspace+право
-// products.sync.execute через CRM) И integration.access (IDOR-защита интеграции).
-// Без sellico.permission ingest открыт: EnsureIntegrationAccess пускает локально-закэшированную
-// интеграцию без токена при пустом workspace (validateWorkspaceAccess возвращает null).
-// Discovery integration_id для расширения = существующий GET /integrations?marketplace=uzum.
-Route::post('integrations/{id}/uzum/extension/ingest', [UzumExtensionController::class, 'ingest'])
-    ->middleware(['throttle:30,1', 'sellico.permission', 'integration.access'])
-    ->name('integrations.uzum.extension.ingest');
-
-Route::get('integrations/uzum/extension/status', [UzumExtensionController::class, 'status'])
-    ->middleware('sellico.permission')
-    ->name('integrations.uzum.extension.status');
-
-// Version-handshake расширения: публичный (проверка версии нужна ДО авторизации),
-// отдаёт только конфиг-константы — утечки нет.
-Route::get('extension/version', fn () => response()->json([
-    'min_version' => (string) config('services.uzum.extension_min_version', ''),
-    'latest_version' => (string) config('services.uzum.extension_latest_version', ''),
-]))->middleware('throttle:60,1')->name('extension.version');
-
-// Мост: командный канал «Sellico тянет любой эндпоинт кабинета Uzum».
-Route::get('integrations/{id}/uzum/extension/commands', [UzumExtensionController::class, 'commands'])
-    ->middleware(['throttle:60,1', 'sellico.permission', 'integration.access'])
-    ->name('integrations.uzum.extension.commands');
-Route::post('integrations/{id}/uzum/extension/commands', [UzumExtensionController::class, 'enqueueCommand'])
-    ->middleware(['throttle:30,1', 'sellico.permission', 'integration.access'])
-    ->name('integrations.uzum.extension.commands.enqueue');
-Route::post('integrations/{id}/uzum/extension/commands/{commandId}/result', [UzumExtensionController::class, 'commandResult'])
-    ->middleware(['throttle:60,1', 'sellico.permission', 'integration.access'])
-    ->name('integrations.uzum.extension.commands.result');
 
 /*
 |--------------------------------------------------------------------------

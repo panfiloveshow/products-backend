@@ -23,10 +23,13 @@ class UzumMarketplace implements MarketplaceInterface
     private ProductsApi $products;
     private FinanceApi $finance;
     private ?Integration $integration;
+    /** @var array<string, mixed> */
+    private array $credentials;
 
     public function __construct(array $credentials = [], ?Integration $integration = null)
     {
         $apiKey = $credentials['api_key'] ?? config('services.uzum.api_key');
+        $this->credentials = $credentials;
         $this->client = new UzumClient($apiKey);
         $this->products = new ProductsApi($this->client);
         $this->finance = new FinanceApi($this->client);
@@ -59,15 +62,88 @@ class UzumMarketplace implements MarketplaceInterface
     }
 
     /**
-     * Остатки по складам. Phase 1: per-warehouse инвентаризация Uzum не тянется
-     * (остаток уже есть в товаре как quantityActive+quantityFbs). Возвращаем пусто,
-     * чтобы авто-чейн SyncInventoryJob не падал. ponytail: наполнить из API при необходимости.
+     * Остатки FBO и FBS по магазину из официального Seller OpenAPI:
+     * - FBO: quantityAvailableByStockType.fbo / quantityActive из /v1/product/shop/{shopId}
+     * - FBS/DBS: /v3/fbs/sku/stocks (курсорный обход) с фолбэком на quantityFbs.
      *
      * @return array<int, array<string, mixed>>
      */
     public function getInventory(): array
     {
-        return [];
+        $shopId = $this->resolveShopId();
+        if (! $shopId) {
+            Log::warning('Uzum getInventory: shopId не найден');
+            return [];
+        }
+
+        $products = $this->getProducts();
+        if ($products === []) {
+            return [];
+        }
+
+        $fbsBySkuId = [];
+        try {
+            foreach ($this->products->getFbsStocks(100) as $row) {
+                $skuId = (int) ($row['skuId'] ?? 0);
+                if ($skuId > 0) {
+                    $fbsBySkuId[$skuId] = $row;
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Uzum getInventory: не удалось загрузить FBS stocks v3', ['error' => $e->getMessage()]);
+        }
+
+        $inventory = [];
+        foreach ($products as $product) {
+            $sku = (string) ($product['sku'] ?? '');
+            if ($sku === '') {
+                continue;
+            }
+            $uzum = is_array($product['uzum_data'] ?? null) ? $product['uzum_data'] : [];
+            $skuId = (int) ($uzum['sku_id'] ?? 0);
+            $byType = is_array($uzum['quantity_available_by_stock_type'] ?? null)
+                ? $uzum['quantity_available_by_stock_type']
+                : [];
+
+            $fboQty = (int) ($byType['fbo'] ?? $uzum['quantity_active'] ?? 0);
+            $fbsInfo = $skuId > 0 ? ($fbsBySkuId[$skuId] ?? null) : null;
+            $fbsQty = $fbsInfo !== null
+                ? (int) ($fbsInfo['amount'] ?? 0)
+                : (int) ($byType['fbs'] ?? $uzum['quantity_fbs'] ?? 0);
+            $fbsLinked = (bool) ($fbsInfo['fbsLinked'] ?? $fbsInfo['dbsLinked'] ?? false) || $fbsQty > 0;
+            $avgDailySales = isset($uzum['avgd_sales']) && is_numeric($uzum['avgd_sales'])
+                ? (float) $uzum['avgd_sales']
+                : null;
+
+            // На Uzum при совмещении схем приоритет у FBO; если FBO=0 и товар привязан к FBS —
+            // спрос относим к FBS.
+            $includeFbo = $fboQty > 0 || ! $fbsLinked;
+            if ($includeFbo) {
+                $inventory[] = [
+                    'sku' => $sku,
+                    'warehouse_id' => 'uzum_fbo_' . $shopId,
+                    'warehouse_name' => 'Фулфилмент Uzum (FBO)',
+                    'fulfillment_type' => 'FBO',
+                    'quantity' => $fboQty,
+                    'average_daily_sales' => $avgDailySales,
+                    'marketplace' => 'uzum',
+                ];
+            }
+
+            if ($fbsLinked) {
+                $inventory[] = [
+                    'sku' => $sku,
+                    'warehouse_id' => 'uzum_fbs_' . $shopId,
+                    'warehouse_name' => 'Склад продавца (FBS)',
+                    'fulfillment_type' => 'FBS',
+                    'quantity' => $fbsQty,
+                    'average_daily_sales' => $fboQty > 0 ? 0.0 : $avgDailySales,
+                    'marketplace' => 'uzum',
+                ];
+            }
+        }
+
+        return $inventory;
     }
 
     /**
@@ -134,10 +210,16 @@ class UzumMarketplace implements MarketplaceInterface
     }
 
     /**
-     * Резолв shopId: из настроек интеграции либо из GET /v1/shops (первый магазин).
+     * Резолв shopId: приоритетно из client_id (выбранный магазин в Sellico),
+     * затем из settings['uzum_shop_id'], и только потом фолбэк на GET /v1/shops.
      */
     private function resolveShopId(): ?int
     {
+        $clientId = trim((string) ($this->credentials['client_id'] ?? $this->integration?->credentials['client_id'] ?? ''));
+        if ($clientId !== '' && ctype_digit($clientId) && (int) $clientId > 0) {
+            return (int) $clientId;
+        }
+
         $settings = $this->integration?->settings ?? [];
         if (! empty($settings['uzum_shop_id'])) {
             return (int) $settings['uzum_shop_id'];
@@ -178,10 +260,23 @@ class UzumMarketplace implements MarketplaceInterface
             return null;
         }
 
-        $quantityActive = (int) ($sku['quantityActive'] ?? 0);
-        $quantityFbs = (int) ($sku['quantityFbs'] ?? 0);
+        $byStockType = is_array($sku['quantityAvailableByStockType'] ?? null)
+            ? $sku['quantityAvailableByStockType']
+            : [];
+        $quantityActive = (int) ($byStockType['fbo'] ?? $sku['quantityActive'] ?? 0);
+        $quantityFbs = (int) ($byStockType['fbs'] ?? $sku['quantityFbs'] ?? 0);
 
-        $image = $card['image'] ?? $card['previewImg'] ?? null;
+        // Живой OpenAPI /v1/product/shop/{shopId} отдаёт skuDimension в мм и граммах —
+        // ровно в тех единицах, которые читает UnitEconomicsCacheService (depth/width/height/weight).
+        $rawDim = is_array($sku['skuDimension'] ?? null) ? $sku['skuDimension'] : null;
+        $dimensions = $rawDim ? array_filter([
+            'depth' => is_numeric($rawDim['length'] ?? null) && (float) $rawDim['length'] > 0 ? (float) $rawDim['length'] : null,
+            'width' => is_numeric($rawDim['width'] ?? null) && (float) $rawDim['width'] > 0 ? (float) $rawDim['width'] : null,
+            'height' => is_numeric($rawDim['height'] ?? null) && (float) $rawDim['height'] > 0 ? (float) $rawDim['height'] : null,
+            'weight' => is_numeric($rawDim['weight'] ?? null) && (float) $rawDim['weight'] > 0 ? (float) $rawDim['weight'] : null,
+        ], fn ($v) => $v !== null) : [];
+
+        $image = $card['image'] ?? $card['previewImg'] ?? $sku['previewImage'] ?? null;
 
         return [
             'sku' => (string) $code,
@@ -201,14 +296,14 @@ class UzumMarketplace implements MarketplaceInterface
             'images' => $image ? [$image] : [],
             'description' => null,
             'rating' => is_numeric($card['rating'] ?? null) ? (float) $card['rating'] : null,
-            'fulfillment_type' => $quantityFbs > 0 ? 'FBS' : 'FBO',
+            'fulfillment_type' => $quantityFbs > 0 && $quantityActive === 0 ? 'FBS' : 'FBO',
             'marketplace' => 'uzum',
-            // Полный набор полей SkuForTable — вход для юнит-экономики (читается в обоих движках расчёта).
-            'uzum_data' => [
+            // Полный набор полей SkuForTable + расширенные поля живого OpenAPI.
+            'uzum_data' => array_filter([
                 'shop_id' => $shopId,
                 'product_id' => $card['productId'] ?? null,
                 'sku_id' => $skuId,
-                'commission' => isset($sku['commission']) ? (float) $sku['commission'] : ($card['commission'] ?? null),
+                'commission' => isset($sku['commission']) ? (float) $sku['commission'] : ($card['commissionDto']['minCommission'] ?? $card['commission'] ?? null),
                 'purchase_price' => isset($sku['purchasePrice']) ? (float) $sku['purchasePrice'] : null,
                 'paid_storage_amount' => isset($sku['paidStorageAmount']) ? (float) $sku['paidStorageAmount'] : null,
                 'paid_storage_price_item' => isset($sku['paidStoragePriceItem']) ? (float) $sku['paidStoragePriceItem'] : null,
@@ -218,14 +313,28 @@ class UzumMarketplace implements MarketplaceInterface
                 'quantity_returned' => isset($sku['quantityReturned']) ? (int) $sku['quantityReturned'] : null,
                 'quantity_active' => $quantityActive,
                 'quantity_fbs' => $quantityFbs,
+                'quantity_available_by_stock_type' => $byStockType !== [] ? $byStockType : ['fbo' => $quantityActive, 'fbs' => $quantityFbs],
+                'quantity_reserved' => isset($card['quantityReserved']) ? (int) $card['quantityReserved'] : null,
                 'avgd_sales' => $sku['avgdsales'] ?? null,
                 'avgd_quantity' => $sku['avgdquantity'] ?? null,
                 'turnover' => $sku['turnover'] ?? null,
                 'dimensional_group' => $sku['dimensionalGroup'] ?? null,
+                'dimensions' => $dimensions !== [] ? $dimensions : null,
+                'characteristics_list' => is_array($sku['characteristicsList'] ?? null) ? $sku['characteristicsList'] : null,
+                'viewers' => isset($card['viewers']) && is_numeric($card['viewers']) ? (int) $card['viewers'] : null,
+                'conversion' => isset($card['conversion']) && is_numeric($card['conversion']) ? (float) $card['conversion'] : null,
+                'roi' => isset($card['roi']) && is_numeric($card['roi']) ? (float) $card['roi'] : null,
+                'feedback_quantity' => isset($card['feedbackQuantity']) && is_numeric($card['feedbackQuantity']) ? (int) $card['feedbackQuantity'] : null,
+                'rank_info' => is_array($sku['rankInfo'] ?? $card['rankInfo'] ?? null) ? ($sku['rankInfo'] ?? $card['rankInfo']) : null,
+                'forecast_out_of_stock' => isset($sku['forecastOutOfStock']) ? (bool) $sku['forecastOutOfStock'] : null,
+                'is_illiquid' => isset($card['isIlliquid']) ? (bool) $card['isIlliquid'] : null,
+                'all_filters_filled' => isset($card['allFiltersFilled']) ? (bool) $card['allFiltersFilled'] : null,
+                'special_offer' => is_array($sku['specialOffer'] ?? null) ? $sku['specialOffer'] : null,
+                'promotion_status' => $card['promotionStatus'] ?? null,
                 'ikpu' => $sku['ikpu'] ?? null,
                 'article' => $sku['article'] ?? null,
                 'seller_item_code' => $sku['sellerItemCode'] ?? null,
-            ],
+            ], fn ($v) => $v !== null),
         ];
     }
 }

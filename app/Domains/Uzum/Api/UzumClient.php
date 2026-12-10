@@ -2,6 +2,7 @@
 
 namespace App\Domains\Uzum\Api;
 
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -9,16 +10,21 @@ use Illuminate\Support\Facades\Log;
  * HTTP клиент для Uzum Market Seller OpenAPI.
  *
  * Авторизация: заголовок `Authorization: <token>` БЕЗ префикса Bearer.
+ * Лимит Uzum: burst=2, replenish=2 req/sec (100 000/сутки) + Cloudflare WAF.
  */
 class UzumClient
 {
+    private const USER_AGENT = 'Sellico-Uzum/1.0';
+    private const MIN_INTERVAL_US = 520_000; // ≤ 2 req/sec
+
     private string $baseUrl;
     private string $apiKey;
     private int $timeout = 30;
+    private ?float $lastRequestAt = null;
 
     public function __construct(?string $apiKey = null, ?string $baseUrl = null)
     {
-        $this->apiKey = $apiKey ?? config('services.uzum.api_key') ?? '';
+        $this->apiKey = trim((string) ($apiKey ?? config('services.uzum.api_key') ?? ''));
         $this->baseUrl = rtrim($baseUrl ?? config('services.uzum.base_url') ?? 'https://api-seller.uzum.uz/api/seller-openapi', '/');
     }
 
@@ -27,22 +33,43 @@ class UzumClient
      */
     public function get(string $endpoint, array $params = []): ?array
     {
+        return $this->send('GET', $endpoint, $params);
+    }
+
+    /**
+     * POST запрос к API.
+     */
+    public function post(string $endpoint, array $data = []): ?array
+    {
+        return $this->send('POST', $endpoint, $data);
+    }
+
+    private function send(string $method, string $endpoint, array $payload = []): ?array
+    {
         $requestId = uniqid('uzum_req_', true);
         $maxAttempts = 3;
 
         for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+            $this->throttleIfNeeded();
+
             try {
-                $response = Http::withHeaders($this->getHeaders())
-                    ->timeout($this->timeout)
-                    ->get($this->baseUrl . $endpoint, $params);
+                $pending = Http::withHeaders($this->getHeaders())->timeout($this->timeout);
+                $response = $method === 'POST'
+                    ? $pending->asJson()->post($this->baseUrl . $endpoint, $payload)
+                    : $pending->get($this->baseUrl . $endpoint, $payload);
+
+                $this->lastRequestAt = microtime(true);
+                $this->respectRateLimitHeaders($response);
 
                 Log::info('Uzum API Response', [
                     'request_id' => $requestId,
-                    'method' => 'GET',
+                    'method' => $method,
                     'endpoint' => $endpoint,
                     'attempt' => $attempt,
                     'status' => $response->status(),
                     'response_size' => strlen($response->body()),
+                    'rate_remaining' => $response->header('x-ratelimit-remaining'),
+                    'rate_remaining_day' => $response->header('x-ratelimit-remaining-per-day'),
                 ]);
 
                 if ($response->successful()) {
@@ -50,12 +77,13 @@ class UzumClient
                 }
 
                 if ($response->status() === 429 && $attempt < $maxAttempts) {
-                    usleep($attempt * 1500000);
+                    usleep($attempt * 1_500_000);
                     continue;
                 }
 
                 Log::warning('Uzum API error', [
                     'request_id' => $requestId,
+                    'method' => $method,
                     'endpoint' => $endpoint,
                     'status' => $response->status(),
                     'body' => substr($response->body(), 0, 500),
@@ -66,10 +94,12 @@ class UzumClient
             } catch (\Throwable $e) {
                 Log::error('Uzum API exception', [
                     'request_id' => $requestId,
+                    'method' => $method,
                     'endpoint' => $endpoint,
                     'attempt' => $attempt,
                     'error' => $e->getMessage(),
                 ]);
+
                 return null;
             }
         }
@@ -77,45 +107,23 @@ class UzumClient
         return null;
     }
 
-    /**
-     * POST запрос к API.
-     */
-    public function post(string $endpoint, array $data = []): ?array
+    private function throttleIfNeeded(): void
     {
-        $requestId = uniqid('uzum_req_', true);
+        if ($this->lastRequestAt === null) {
+            return;
+        }
+        $elapsedUs = (int) ((microtime(true) - $this->lastRequestAt) * 1_000_000);
+        if ($elapsedUs < self::MIN_INTERVAL_US) {
+            usleep(self::MIN_INTERVAL_US - $elapsedUs);
+        }
+    }
 
-        try {
-            $response = Http::withHeaders($this->getHeaders())
-                ->timeout($this->timeout)
-                ->asJson()
-                ->post($this->baseUrl . $endpoint, $data);
-
-            Log::info('Uzum API Response', [
-                'request_id' => $requestId,
-                'method' => 'POST',
-                'endpoint' => $endpoint,
-                'status' => $response->status(),
-            ]);
-
-            if ($response->successful()) {
-                return $response->json();
-            }
-
-            Log::warning('Uzum API error', [
-                'request_id' => $requestId,
-                'endpoint' => $endpoint,
-                'status' => $response->status(),
-                'body' => substr($response->body(), 0, 500),
-            ]);
-
-            return null;
-        } catch (\Throwable $e) {
-            Log::error('Uzum API exception', [
-                'request_id' => $requestId,
-                'endpoint' => $endpoint,
-                'error' => $e->getMessage(),
-            ]);
-            return null;
+    private function respectRateLimitHeaders(Response $response): void
+    {
+        $remaining = $response->header('x-ratelimit-remaining');
+        if ($remaining !== '' && is_numeric($remaining) && (int) $remaining <= 0) {
+            $replenish = max(1, (int) ($response->header('x-ratelimit-replenish-rate') ?: 2));
+            usleep((int) ceil(1_000_000 / $replenish));
         }
     }
 
@@ -125,6 +133,7 @@ class UzumClient
             'Authorization' => $this->apiKey, // без префикса Bearer — требование Uzum
             'Accept' => 'application/json',
             'Content-Type' => 'application/json',
+            'User-Agent' => self::USER_AGENT,
         ];
     }
 
