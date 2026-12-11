@@ -555,7 +555,8 @@ class ProductsSectionsRedesignTest extends TestCase
         Product::create([
             'integration_id' => $ozon->id,
             'marketplace' => 'ozon',
-            'marketplace_product_id' => '444111',
+            'marketplace_id' => '444111',
+            'ozon_data' => ['product_id' => 444111],
             'sku' => 'OZ-PROMO-1',
             'name' => 'Товар для акции Ozon',
             'price' => 2000,
