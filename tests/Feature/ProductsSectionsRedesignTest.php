@@ -266,4 +266,116 @@ class ProductsSectionsRedesignTest extends TestCase
 
         $this->assertSame(24000.0, (float) Product::where('sku', 'SKU-UZ-1')->first()->price);
     }
+
+    public function test_uzum_simulator_reconciles_logistics_and_catalog_health_handles_overstock_missing_cost_and_duplicates(): void
+    {
+        config()->set('services.sellico.skip_permission_check', true);
+
+        $uzum = Integration::create([
+            'id' => 9104,
+            'work_space_id' => 101,
+            'name' => 'Uzum QA Audit',
+            'marketplace' => 'uzum',
+            'credentials' => ['api_key' => 'uzum-secret', 'shop_id' => 555],
+            'is_active' => true,
+        ]);
+
+        // Duplicate product rows for same SKU should be deduplicated
+        Product::create([
+            'integration_id' => $uzum->id,
+            'marketplace' => 'wildberries',
+            'sku' => '8-01/1028',
+            'name' => 'Термоэтикетки 75x120 мм',
+            'price' => 20380,
+            'old_price' => 20380,
+            'cost_price' => 7400,
+            'stock' => 255,
+            'uzum_data' => ['quantity_sold' => 9, 'avgd_sales' => 0.3], // 850 days cover -> overstock
+        ]);
+        Product::create([
+            'integration_id' => $uzum->id,
+            'marketplace' => 'wildberries',
+            'sku' => '8-01/1028',
+            'name' => 'Термоэтикетки 75x120 мм (дубль)',
+            'price' => 20380,
+            'cost_price' => 7400,
+            'stock' => 0,
+        ]);
+
+        // SKU without cost_price must NOT be flagged as low_margin / unprofitable
+        Product::create([
+            'integration_id' => $uzum->id,
+            'marketplace' => 'wildberries',
+            'sku' => 'NO-COST-1',
+            'name' => 'Товар без себестоимости',
+            'price' => 15000,
+            'cost_price' => 0,
+            'stock' => 10,
+            'uzum_data' => ['quantity_sold' => 30, 'avgd_sales' => 1.0],
+        ]);
+
+        UnitEconomics::create([
+            'integration_id' => $uzum->id,
+            'marketplace' => 'wildberries',
+            'fulfillment_type' => 'FBO',
+            'sku' => '8-01/1028',
+            'product_name' => 'Термоэтикетки 75x120 мм',
+            'price' => 20380,
+            'cost_price' => 7400,
+            'sales_count' => 154,
+            'commission_percent' => 10.5,
+            'logistics_cost' => 808500,
+            'storage_cost' => 20480,
+            'total_costs_per_unit' => 14922.89,
+            'net_profit_per_unit' => 5457.11,
+            'margin_percent' => 26.78,
+            'is_actual_scheme' => true,
+        ]);
+        UnitEconomics::create([
+            'integration_id' => $uzum->id,
+            'marketplace' => 'wildberries',
+            'fulfillment_type' => 'FBO',
+            'sku' => 'NO-COST-1',
+            'product_name' => 'Товар без себестоимости',
+            'price' => 15000,
+            'cost_price' => 0,
+            'margin_percent' => 0.0,
+            'net_profit_per_unit' => -13.0,
+            'is_actual_scheme' => true,
+        ]);
+
+        // 1. Simulate at 18000 (lower than 20380): margin must be ~18.48%, NEVER > 26.78%
+        $simResp = $this->withHeader('X-Sellico-Workspace', '101')
+            ->postJson('/api/promotions/simulate', [
+                'integration_id' => $uzum->id,
+                'sku' => '8-01/1028',
+                'target_price' => 18000,
+                'min_margin_percent' => 10,
+            ])
+            ->assertOk();
+
+        $this->assertEqualsWithDelta(18.48, (float) $simResp->json('data.projected_margin_percent'), 0.2);
+        $this->assertEqualsWithDelta(3327.01, (float) $simResp->json('data.projected_profit_per_unit'), 1.0);
+        $this->assertGreaterThan(5000.0, (float) $simResp->json('data.fixed_costs_per_unit'));
+
+        // 2. Cyrillic 'х' search matches Latin 'x' in promotions overview
+        $this->withHeader('X-Sellico-Workspace', '101')
+            ->getJson("/api/promotions?integration_id={$uzum->id}&search=" . urlencode('75х120'))
+            ->assertOk()
+            ->assertJsonCount(1, 'data.skus')
+            ->assertJsonPath('data.skus.0.sku', '8-01/1028');
+
+        // 3. Catalog health deduplicates SKUs, counts >=120d overstock in dead_stock & frozen_capital,
+        //    and does not misclassify missing-cost SKU as low_margin/unprofitable.
+        $health = $this->withHeader('X-Sellico-Workspace', '101')
+            ->getJson("/api/catalog-health?integration_id={$uzum->id}")
+            ->assertOk()
+            ->assertJsonPath('data.summary.total_skus', 2)
+            ->assertJsonPath('data.summary.dead_stock_count', 1)
+            ->assertJsonPath('data.summary.missing_cost_count', 1)
+            ->assertJsonPath('data.summary.low_margin_count', 0)
+            ->assertJsonPath('data.summary.unprofitable_count', 0);
+
+        $this->assertEqualsWithDelta(255 * 7400, (float) $health->json('data.summary.frozen_capital'), 0.01);
+    }
 }
