@@ -114,7 +114,7 @@ if ((bool) config('schedules.mp_constraints', false)) {
 // ставит в очередь EvaluatePlanAccuracyJob для созревших готовых планов.
 // Включено по умолчанию: без ежедневной сверки коммерческий контур не
 // накапливает WAPE/bias и не может улучшать следующие планы.
-if ((bool) config('autoplanning.plan_fact.schedule_enabled', true)) {
+if ((bool) config('autoplanning.plan_fact.schedule_enabled', false)) {
     \Illuminate\Support\Facades\Schedule::command('plan:evaluate-accuracy')
         ->dailyAt((string) config('autoplanning.plan_fact.schedule_time', '06:00'))
         ->withoutOverlapping()
@@ -125,7 +125,7 @@ if ((bool) config('autoplanning.plan_fact.schedule_enabled', true)) {
 // Жизненный цикл Ozon-поставок автоплана: после создания черновика/заявки
 // подтягиваем текущий state, слот и факт приёмки. В отличие от тяжёлых синков
 // обрабатываются только активные локальные поставки.
-if ((bool) config('autoplanning.execution.status_poll_enabled', true)) {
+if ((bool) config('autoplanning.execution.status_poll_enabled', false)) {
     \Illuminate\Support\Facades\Schedule::job(new \App\Jobs\SyncSupplyStatusesJob())
         ->everyFifteenMinutes()
         ->withoutOverlapping()
@@ -135,7 +135,7 @@ if ((bool) config('autoplanning.execution.status_poll_enabled', true)) {
 // Полный refresh фактов Ozon, без которого readiness быстро становится stale.
 // Команда только ставит idempotent jobs в очереди; внешние вызовы выполняются
 // воркерами с unique locks и штатными retry/backoff.
-if ((bool) config('autoplanning.facts.refresh_enabled', true)) {
+if ((bool) config('autoplanning.facts.refresh_enabled', false)) {
     \Illuminate\Support\Facades\Schedule::command('autoplanning:refresh-ozon-facts')
         ->cron((string) config('autoplanning.facts.refresh_cron', '17 2,10,18 * * *'))
         ->withoutOverlapping()

@@ -1,0 +1,269 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use App\Models\Integration;
+use App\Models\Product;
+use App\Models\UnitEconomics;
+use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class ProductsSectionsRedesignTest extends TestCase
+{
+    use LazilyRefreshDatabase;
+
+    public function test_auto_supply_plans_public_routes_are_removed(): void
+    {
+        config()->set('services.sellico.skip_permission_check', true);
+
+        $this->withHeader('X-Sellico-Workspace', '101')
+            ->getJson('/api/auto-supply-plans')
+            ->assertNotFound();
+    }
+
+    public function test_catalog_health_diagnoses_issues_and_enforces_workspace_isolation(): void
+    {
+        config()->set('services.sellico.skip_permission_check', true);
+
+        $own = Integration::create([
+            'id' => 9101,
+            'work_space_id' => 101,
+            'name' => 'WB Store',
+            'marketplace' => 'wildberries',
+            'credentials' => ['api_key' => 'test-wb-key'],
+            'is_active' => true,
+        ]);
+
+        $foreign = Integration::create([
+            'id' => 9202,
+            'work_space_id' => 202,
+            'name' => 'Other Tenant',
+            'marketplace' => 'ozon',
+            'credentials' => ['api_key' => 'other-key', 'client_id' => '123'],
+            'is_active' => true,
+        ]);
+
+        // 1. Dead stock -> dead_stock (frozen_capital = 20 * 10000 = 200000)
+        Product::create([
+            'integration_id' => $own->id,
+            'marketplace' => 'wildberries',
+            'sku' => 'DEAD-001',
+            'name' => 'Неликвидный товар',
+            'price' => 25000,
+            'cost_price' => 10000,
+            'stock' => 20,
+        ]);
+
+        // 2. Unprofitable + high returns + low stock (10 stock / 2 daily = 5 days < 14)
+        Product::create([
+            'integration_id' => $own->id,
+            'marketplace' => 'wildberries',
+            'sku' => 'RISK-002',
+            'name' => 'Убыточный SKU',
+            'price' => 15000,
+            'cost_price' => 12000,
+            'stock' => 10,
+        ]);
+        UnitEconomics::create([
+            'integration_id' => $own->id,
+            'marketplace' => 'wildberries',
+            'fulfillment_type' => 'FBO',
+            'sku' => 'RISK-002',
+            'product_name' => 'Убыточный SKU',
+            'price' => 15000,
+            'cost_price' => 12000,
+            'sales_count' => 60,
+            'redemption_rate' => 77.5,
+            'margin_percent' => -8.5,
+            'net_profit_per_unit' => -1275,
+            'commission_percent' => 15,
+            'logistics_per_unit' => 2500,
+            'is_actual_scheme' => true,
+        ]);
+
+        // 3. Healthy SKU
+        Product::create([
+            'integration_id' => $own->id,
+            'marketplace' => 'wildberries',
+            'sku' => 'OK-003',
+            'name' => 'Здоровый SKU',
+            'price' => 40000,
+            'cost_price' => 15000,
+            'stock' => 100,
+        ]);
+        UnitEconomics::create([
+            'integration_id' => $own->id,
+            'marketplace' => 'wildberries',
+            'fulfillment_type' => 'FBO',
+            'sku' => 'OK-003',
+            'product_name' => 'Здоровый SKU',
+            'price' => 40000,
+            'cost_price' => 15000,
+            'sales_count' => 60,
+            'redemption_rate' => 97.0,
+            'margin_percent' => 34.0,
+            'net_profit_per_unit' => 13600,
+            'is_actual_scheme' => true,
+        ]);
+
+        $response = $this->withHeader('X-Sellico-Workspace', '101')
+            ->getJson("/api/catalog-health?integration_id={$own->id}")
+            ->assertOk()
+            ->assertJsonPath('data.currency', 'RUB')
+            ->assertJsonPath('data.summary.total_skus', 3)
+            ->assertJsonPath('data.summary.healthy_count', 1)
+            ->assertJsonPath('data.summary.dead_stock_count', 1)
+            ->assertJsonPath('data.summary.unprofitable_count', 1)
+            ->assertJsonPath('data.summary.high_returns_count', 1)
+            ->assertJsonPath('data.summary.low_stock_count', 1)
+            ->assertJsonPath('data.summary.frozen_capital', 200000);
+
+        // Most severe SKU comes first
+        $this->assertSame('RISK-002', $response->json('data.items.0.sku'));
+
+        // Workspace isolation: foreign integration must 404
+        $this->withHeader('X-Sellico-Workspace', '101')
+            ->getJson("/api/catalog-health?integration_id={$foreign->id}")
+            ->assertNotFound();
+    }
+
+    public function test_fbs_orders_lists_and_confirms_uzum_orders(): void
+    {
+        config()->set('services.sellico.skip_permission_check', true);
+
+        $uzum = Integration::create([
+            'id' => 9102,
+            'work_space_id' => 101,
+            'name' => 'Uzum FBS',
+            'marketplace' => 'uzum',
+            'credentials' => ['api_key' => 'uzum-secret', 'shop_id' => 555],
+            'is_active' => true,
+        ]);
+
+        Http::fake([
+            'https://api-seller.uzum.uz/api/seller-openapi/v2/fbs/orders*' => function ($request) {
+                $status = $request->data()['status'] ?? '';
+                if ($status === 'CREATED') {
+                    return Http::response([
+                        'payload' => [
+                            'orders' => [[
+                                'id' => 881234,
+                                'status' => 'CREATED',
+                                'dateCreated' => now()->subHours(2)->getTimestampMs(),
+                                'acceptUntil' => now()->addHours(10)->getTimestampMs(),
+                                'orderItems' => [[
+                                    'skuTitle' => 'Termal-58x40',
+                                    'productTitle' => 'Термоэтикетка 58x40',
+                                    'amount' => 3,
+                                    'price' => 20000,
+                                ]],
+                            ]],
+                        ],
+                    ]);
+                }
+
+                return Http::response(['payload' => ['orders' => []]]);
+            },
+            'https://api-seller.uzum.uz/api/seller-openapi/v1/fbs/order/881234/confirm' => Http::response(['payload' => ['ok' => true]]),
+        ]);
+
+        $this->withHeader('X-Sellico-Workspace', '101')
+            ->getJson("/api/fbs-orders?integration_id={$uzum->id}")
+            ->assertOk()
+            ->assertJsonPath('data.counts.all', 1)
+            ->assertJsonPath('data.counts.new', 1)
+            ->assertJsonPath('data.items.0.external_id', '881234')
+            ->assertJsonPath('data.items.0.total_amount', 60000)
+            ->assertJsonPath('data.items.0.actions.can_confirm', true);
+
+        $this->withHeader('X-Sellico-Workspace', '101')
+            ->postJson('/api/fbs-orders/881234/confirm', ['integration_id' => $uzum->id])
+            ->assertOk()
+            ->assertJsonPath('success', true);
+    }
+
+    public function test_promotions_hub_simulates_discount_and_protects_margin_on_uzum_apply(): void
+    {
+        config()->set('services.sellico.skip_permission_check', true);
+
+        $uzum = Integration::create([
+            'id' => 9103,
+            'work_space_id' => 101,
+            'name' => 'Uzum Promo',
+            'marketplace' => 'uzum',
+            'credentials' => ['api_key' => 'uzum-secret', 'shop_id' => 555],
+            'is_active' => true,
+        ]);
+
+        // SQLite in-memory keeps the original products.marketplace enum CHECK; PostgreSQL dropped it.
+        // PromotionsHubService keys products by integration_id, so we still exercise the full Uzum flow.
+        Product::create([
+            'integration_id' => $uzum->id,
+            'marketplace' => 'wildberries',
+            'sku' => 'SKU-UZ-1',
+            'name' => 'Этикетка 58x40',
+            'price' => 25000,
+            'old_price' => 30000,
+            'cost_price' => 12000,
+            'stock' => 45,
+            'uzum_data' => ['sku_id' => 44001],
+        ]);
+        UnitEconomics::create([
+            'integration_id' => $uzum->id,
+            'marketplace' => 'wildberries',
+            'fulfillment_type' => 'FBO',
+            'sku' => 'SKU-UZ-1',
+            'product_name' => 'Этикетка 58x40',
+            'price' => 25000,
+            'cost_price' => 12000,
+            'commission_percent' => 10,
+            'logistics_per_unit' => 3000,
+            'tax_percent' => 4,
+            'margin_percent' => 26.0,
+            'net_profit_per_unit' => 6500,
+            'is_actual_scheme' => true,
+        ]);
+
+        // Overview returns discounted SKU
+        $this->withHeader('X-Sellico-Workspace', '101')
+            ->getJson("/api/promotions?integration_id={$uzum->id}")
+            ->assertOk()
+            ->assertJsonPath('data.capabilities.direct_price_update', true)
+            ->assertJsonPath('data.summary.discounted_skus_count', 1)
+            ->assertJsonPath('data.skus.0.sku', 'SKU-UZ-1');
+
+        // Margin guard blocks unprofitable price (14000 -> profit < 0)
+        $this->withHeader('X-Sellico-Workspace', '101')
+            ->postJson('/api/promotions/uzum/apply-price', [
+                'integration_id' => $uzum->id,
+                'sku' => 'SKU-UZ-1',
+                'sell_price' => 14000,
+                'full_price' => 30000,
+                'min_margin_percent' => 10,
+            ])
+            ->assertUnprocessable()
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('simulation.policy_status', 'blocked_unprofitable');
+
+        // Safe price passes margin guard and hits Uzum sendPriceData
+        Http::fake([
+            'https://api-seller.uzum.uz/api/seller-openapi/v1/product/555/sendPriceData' => Http::response(['payload' => ['status' => 'OK']]),
+        ]);
+
+        $this->withHeader('X-Sellico-Workspace', '101')
+            ->postJson('/api/promotions/uzum/apply-price', [
+                'integration_id' => $uzum->id,
+                'sku' => 'SKU-UZ-1',
+                'sell_price' => 24000,
+                'full_price' => 30000,
+                'min_margin_percent' => 10,
+            ])
+            ->assertOk()
+            ->assertJsonPath('success', true);
+
+        $this->assertSame(24000.0, (float) Product::where('sku', 'SKU-UZ-1')->first()->price);
+    }
+}

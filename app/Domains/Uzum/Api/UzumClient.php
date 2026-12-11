@@ -44,6 +44,85 @@ class UzumClient
         return $this->send('POST', $endpoint, $data);
     }
 
+    /**
+     * POST запрос с возвратом статуса и тела ошибки (для операционных вызовов FBS / цен).
+     *
+     * @return array{ok: bool, status: int, data: mixed, message: ?string}
+     */
+    public function postWithResult(string $endpoint, array $data = []): array
+    {
+        $this->throttleIfNeeded();
+        try {
+            $response = Http::withHeaders($this->getHeaders())
+                ->timeout($this->timeout)
+                ->asJson()
+                ->post($this->baseUrl . $endpoint, $data);
+            $this->lastRequestAt = microtime(true);
+            $this->respectRateLimitHeaders($response);
+
+            $decoded = $response->json();
+            if ($response->successful()) {
+                return [
+                    'ok' => true,
+                    'status' => $response->status(),
+                    'data' => $decoded,
+                    'message' => null,
+                ];
+            }
+
+            $msg = is_array($decoded)
+                ? (string) ($decoded['errors'][0]['message'] ?? $decoded['error']['message'] ?? $decoded['message'] ?? '')
+                : '';
+
+            return [
+                'ok' => false,
+                'status' => $response->status(),
+                'data' => $decoded,
+                'message' => $msg !== '' ? $msg : ('Uzum API HTTP ' . $response->status()),
+            ];
+        } catch (\Throwable $e) {
+            Log::error('Uzum API postWithResult exception', [
+                'endpoint' => $endpoint,
+                'error' => $e->getMessage(),
+            ]);
+
+            return [
+                'ok' => false,
+                'status' => 502,
+                'data' => null,
+                'message' => 'Не удалось связаться с Uzum API: ' . $e->getMessage(),
+            ];
+        }
+    }
+
+    /**
+     * Бинарный GET-запрос (например, печать PDF этикеток FBS).
+     */
+    public function getRaw(string $endpoint, array $params = []): ?Response
+    {
+        $this->throttleIfNeeded();
+        try {
+            $headers = $this->getHeaders();
+            $headers['Accept'] = '*/*';
+            unset($headers['Content-Type']);
+
+            $response = Http::withHeaders($headers)
+                ->timeout($this->timeout)
+                ->get($this->baseUrl . $endpoint, $params);
+            $this->lastRequestAt = microtime(true);
+            $this->respectRateLimitHeaders($response);
+
+            return $response;
+        } catch (\Throwable $e) {
+            Log::error('Uzum API getRaw exception', [
+                'endpoint' => $endpoint,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
     private function send(string $method, string $endpoint, array $payload = []): ?array
     {
         $requestId = uniqid('uzum_req_', true);

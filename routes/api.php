@@ -2,7 +2,9 @@
 
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\AutoSupplyPlanController;
+use App\Http\Controllers\Api\CatalogHealthController;
 use App\Http\Controllers\Api\CostPriceController;
+use App\Http\Controllers\Api\FbsOrdersController;
 use App\Http\Controllers\Api\IntegrationController;
 use App\Http\Controllers\Api\InventoryController;
 use App\Http\Controllers\Api\Locality\LocalityClusterController;
@@ -15,6 +17,7 @@ use App\Http\Controllers\Api\Locality\LocalitySkuController;
 use App\Http\Controllers\Api\PlaceholderController;
 use App\Http\Controllers\Api\PostingController;
 use App\Http\Controllers\Api\ProductController;
+use App\Http\Controllers\Api\PromotionsHubController;
 use App\Http\Controllers\Api\SellerStockController;
 use App\Http\Controllers\Api\ShipmentController;
 use App\Http\Controllers\Api\SupplierController;
@@ -578,88 +581,24 @@ Route::prefix('unit-economics')->middleware('sellico.permission')->group(functio
 
 /*
 |--------------------------------------------------------------------------
-| Auto Supply Plans Module
+| Cross-Marketplace Products Hub: Catalog Health, FBS Orders & Promotions
 |--------------------------------------------------------------------------
 */
-Route::prefix('auto-supply-plans')->middleware('sellico.permission')->group(function () {
-    Route::get('/capabilities', [AutoSupplyPlanController::class, 'capabilities'])
-        ->name('auto-supply-plans.capabilities');
-    Route::get('/warehouses', [AutoSupplyPlanController::class, 'warehouses'])->name('auto-supply-plans.warehouses');
-    Route::get('/data-health', [AutoSupplyPlanController::class, 'dataHealth'])->name('auto-supply-plans.data-health');
-    Route::post('/refresh-data', [AutoSupplyPlanController::class, 'refreshData'])->name('auto-supply-plans.refresh-data');
-    Route::get('/constraints', [AutoSupplyPlanController::class, 'constraintFiles'])
-        ->name('auto-supply-plans.constraints.index');
-    Route::post('/constraints/preview', [AutoSupplyPlanController::class, 'previewConstraints'])
-        ->name('auto-supply-plans.constraints.preview');
-    Route::post('/sync-constraints', [AutoSupplyPlanController::class, 'syncConstraints'])
-        ->name('auto-supply-plans.constraints.sync');
-    Route::get('/crossdock-drop-off-points', [AutoSupplyPlanController::class, 'crossdockDropOffPoints'])
-        ->name('auto-supply-plans.crossdock-drop-off-points');
-    Route::get('/', [AutoSupplyPlanController::class, 'index'])
-        ->name('auto-supply-plans.index');
-    Route::post('/', [AutoSupplyPlanController::class, 'store'])
-        ->name('auto-supply-plans.store');
-    Route::get('/{id}', [AutoSupplyPlanController::class, 'show'])
-        ->name('auto-supply-plans.show');
-    Route::delete('/{id}', [AutoSupplyPlanController::class, 'destroy'])
-        ->name('auto-supply-plans.destroy');
-    Route::post('/{id}/calculate', [AutoSupplyPlanController::class, 'calculate'])
-        ->name('auto-supply-plans.calculate');
-    Route::post('/{id}/validate', [AutoSupplyPlanController::class, 'validatePlan'])
-        ->name('auto-supply-plans.validate');
-    Route::post('/{id}/approve', [AutoSupplyPlanController::class, 'approve'])
-        ->name('auto-supply-plans.approve');
-    Route::post('/{id}/materialize-supplies', [AutoSupplyPlanController::class, 'materializeSupplies'])
-        ->name('auto-supply-plans.materialize-supplies');
-    Route::get('/{id}/execution', [AutoSupplyPlanController::class, 'execution'])
-        ->name('auto-supply-plans.execution');
-    Route::post('/{id}/execute', [AutoSupplyPlanController::class, 'executePlan'])
-        ->name('auto-supply-plans.execute');
-    Route::post('/{id}/executions/{executionId}/retry', [AutoSupplyPlanController::class, 'retryExecution'])
-        ->name('auto-supply-plans.executions.retry');
-    Route::post('/{id}/fix-ktr-baseline', [AutoSupplyPlanController::class, 'fixKtrBaseline'])
-        ->name('auto-supply-plans.fix-ktr-baseline');
-    Route::get('/{id}/lines', [AutoSupplyPlanController::class, 'lines'])
-        ->name('auto-supply-plans.lines');
-    Route::get('/{id}/compare', [AutoSupplyPlanController::class, 'compare'])
-        ->name('auto-supply-plans.compare');
-    Route::post('/{id}/lines/bulk', [AutoSupplyPlanController::class, 'bulkUpdateLines'])
-        ->name('auto-supply-plans.lines.bulk');
-    Route::get('/{id}/adjustments', [AutoSupplyPlanController::class, 'adjustments'])
-        ->name('auto-supply-plans.adjustments');
-    Route::get('/{id}/accuracy', [AutoSupplyPlanController::class, 'accuracy'])
-        ->name('auto-supply-plans.accuracy');
-    Route::get('/{id}/plan-fact', [AutoSupplyPlanController::class, 'accuracy'])
-        ->name('auto-supply-plans.plan-fact');
-    Route::get('/{id}/clusters', [AutoSupplyPlanController::class, 'clusters'])
-        ->name('auto-supply-plans.clusters');
-    Route::put('/{id}/lines/{lineId}', [AutoSupplyPlanController::class, 'updateLine'])->name('auto-supply-plans.lines.update');
-    Route::patch('/{id}/lines/{lineId}', [AutoSupplyPlanController::class, 'updateLine'])->name('auto-supply-plans.lines.patch');
-    Route::get('/{id}/simulate', [AutoSupplyPlanController::class, 'simulate'])
-        ->name('auto-supply-plans.simulate');
-    Route::get('/{id}/export/ozon', [AutoSupplyPlanController::class, 'exportOzon'])
-        ->name('auto-supply-plans.export');
-    Route::get('/{id}/export/ozon-matrix', [AutoSupplyPlanController::class, 'exportOzonMatrix'])
-        ->name('auto-supply-plans.export.xlsx');
-    Route::get('/{id}/export/ozon-by-warehouse', [AutoSupplyPlanController::class, 'exportOzonByWarehouse'])
-        ->name('auto-supply-plans.export.csv');
-    Route::get('/{id}/export/wb', [AutoSupplyPlanController::class, 'exportWb'])->name('auto-supply-plans.export.wb');
+Route::prefix('catalog-health')->middleware('sellico.permission')->group(function () {
+    Route::get('/', [CatalogHealthController::class, 'index'])->name('catalog-health.index');
+});
 
-    // Locality integration
-    Route::get('/{id}/locality-impact', [AutoSupplyPlanController::class, 'localityImpact'])
-        ->name('auto-supply-plans.locality-impact');
-    Route::get('/{id}/cluster-split', [AutoSupplyPlanController::class, 'clusterSplit'])
-        ->name('auto-supply-plans.cluster-split');
-    Route::get('/{id}/locality-recommendations', [AutoSupplyPlanController::class, 'localityRecommendations'])
-        ->name('auto-supply-plans.locality-recommendations');
-    Route::get('/{id}/cluster-draft-preview', [AutoSupplyPlanController::class, 'clusterDraftPreview'])
-        ->name('auto-supply-plans.cluster-draft-preview');
-    Route::post('/{id}/create-cluster-drafts', [AutoSupplyPlanController::class, 'createClusterDrafts'])
-        ->name('auto-supply-plans.create-cluster-drafts');
-    Route::post('/from-locality-recommendations', [AutoSupplyPlanController::class, 'createFromLocalityRecommendations'])
-        ->name('auto-supply-plans.from-locality-recommendations');
-    Route::post('/preview-split-by-cluster', [AutoSupplyPlanController::class, 'previewSplitByCluster'])
-        ->name('auto-supply-plans.preview-split-by-cluster');
+Route::prefix('fbs-orders')->middleware('sellico.permission')->group(function () {
+    Route::get('/', [FbsOrdersController::class, 'index'])->name('fbs-orders.index');
+    Route::post('/{orderId}/confirm', [FbsOrdersController::class, 'confirm'])->name('fbs-orders.confirm');
+    Route::post('/{orderId}/cancel', [FbsOrdersController::class, 'cancel'])->name('fbs-orders.cancel');
+    Route::get('/{orderId}/label', [FbsOrdersController::class, 'label'])->name('fbs-orders.label');
+});
+
+Route::prefix('promotions')->middleware('sellico.permission')->group(function () {
+    Route::get('/', [PromotionsHubController::class, 'index'])->name('promotions.index');
+    Route::post('/discount-preview', [PromotionsHubController::class, 'preview'])->name('promotions.preview');
+    Route::post('/uzum/apply-price', [PromotionsHubController::class, 'applyUzumPrice'])->name('promotions.uzum.apply-price');
 });
 
 /*

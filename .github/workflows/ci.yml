@@ -97,6 +97,7 @@ jobs:
           tests/Feature/ArtisanCompatibilityCommandsTest.php
           tests/Unit/SpreadsheetRoundtripTest.php
           tests/Unit/OzonCredentialHealthServiceTest.php
+          tests/Feature/ProductsSectionsRedesignTest.php
 
       - name: Report dependency vulnerabilities
         run: composer audit --locked --no-interaction
