@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\AutoSupplyPlanController;
 use App\Http\Controllers\Api\CatalogHealthController;
 use App\Http\Controllers\Api\CostPriceController;
 use App\Http\Controllers\Api\FbsOrdersController;

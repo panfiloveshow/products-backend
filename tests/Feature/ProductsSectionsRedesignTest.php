@@ -31,9 +31,9 @@ class ProductsSectionsRedesignTest extends TestCase
         $own = Integration::create([
             'id' => 9101,
             'work_space_id' => 101,
-            'name' => 'Uzum Store',
-            'marketplace' => 'uzum',
-            'credentials' => ['api_key' => 'test-uzum-key', 'shop_id' => 777],
+            'name' => 'WB Store',
+            'marketplace' => 'wildberries',
+            'credentials' => ['api_key' => 'test-wb-key'],
             'is_active' => true,
         ]);
 
@@ -46,38 +46,37 @@ class ProductsSectionsRedesignTest extends TestCase
             'is_active' => true,
         ]);
 
-        // 1. Dead stock + missing margin -> dead_stock
+        // 1. Dead stock -> dead_stock (frozen_capital = 20 * 10000 = 200000)
         Product::create([
             'integration_id' => $own->id,
-            'marketplace' => 'uzum',
+            'marketplace' => 'wildberries',
             'sku' => 'DEAD-001',
             'name' => 'Неликвидный товар',
             'price' => 25000,
             'cost_price' => 10000,
             'stock' => 20,
-            'uzum_data' => ['sku_id' => 101, 'quantity_sold' => 0, 'avgd_sales' => 0],
         ]);
 
-        // 2. Unprofitable + high returns + low stock
+        // 2. Unprofitable + high returns + low stock (10 stock / 2 daily = 5 days < 14)
         Product::create([
             'integration_id' => $own->id,
-            'marketplace' => 'uzum',
+            'marketplace' => 'wildberries',
             'sku' => 'RISK-002',
             'name' => 'Убыточный SKU',
             'price' => 15000,
             'cost_price' => 12000,
             'stock' => 10,
-            'uzum_data' => ['sku_id' => 102, 'quantity_sold' => 60, 'avgd_sales' => 2, 'returned_percentage' => 22.5],
         ]);
         UnitEconomics::create([
             'integration_id' => $own->id,
-            'marketplace' => 'uzum',
+            'marketplace' => 'wildberries',
             'fulfillment_type' => 'FBO',
             'sku' => 'RISK-002',
             'product_name' => 'Убыточный SKU',
             'price' => 15000,
             'cost_price' => 12000,
             'sales_count' => 60,
+            'redemption_rate' => 77.5,
             'margin_percent' => -8.5,
             'net_profit_per_unit' => -1275,
             'commission_percent' => 15,
@@ -88,23 +87,23 @@ class ProductsSectionsRedesignTest extends TestCase
         // 3. Healthy SKU
         Product::create([
             'integration_id' => $own->id,
-            'marketplace' => 'uzum',
+            'marketplace' => 'wildberries',
             'sku' => 'OK-003',
             'name' => 'Здоровый SKU',
             'price' => 40000,
             'cost_price' => 15000,
             'stock' => 100,
-            'uzum_data' => ['sku_id' => 103, 'quantity_sold' => 60, 'avgd_sales' => 2, 'returned_percentage' => 3.0],
         ]);
         UnitEconomics::create([
             'integration_id' => $own->id,
-            'marketplace' => 'uzum',
+            'marketplace' => 'wildberries',
             'fulfillment_type' => 'FBO',
             'sku' => 'OK-003',
             'product_name' => 'Здоровый SKU',
             'price' => 40000,
             'cost_price' => 15000,
             'sales_count' => 60,
+            'redemption_rate' => 97.0,
             'margin_percent' => 34.0,
             'net_profit_per_unit' => 13600,
             'is_actual_scheme' => true,
@@ -113,7 +112,7 @@ class ProductsSectionsRedesignTest extends TestCase
         $response = $this->withHeader('X-Sellico-Workspace', '101')
             ->getJson("/api/catalog-health?integration_id={$own->id}")
             ->assertOk()
-            ->assertJsonPath('data.currency', 'UZS')
+            ->assertJsonPath('data.currency', 'RUB')
             ->assertJsonPath('data.summary.total_skus', 3)
             ->assertJsonPath('data.summary.healthy_count', 1)
             ->assertJsonPath('data.summary.dead_stock_count', 1)
@@ -199,9 +198,11 @@ class ProductsSectionsRedesignTest extends TestCase
             'is_active' => true,
         ]);
 
+        // SQLite in-memory keeps the original products.marketplace enum CHECK; PostgreSQL dropped it.
+        // PromotionsHubService keys products by integration_id, so we still exercise the full Uzum flow.
         Product::create([
             'integration_id' => $uzum->id,
-            'marketplace' => 'uzum',
+            'marketplace' => 'wildberries',
             'sku' => 'SKU-UZ-1',
             'name' => 'Этикетка 58x40',
             'price' => 25000,
@@ -212,7 +213,7 @@ class ProductsSectionsRedesignTest extends TestCase
         ]);
         UnitEconomics::create([
             'integration_id' => $uzum->id,
-            'marketplace' => 'uzum',
+            'marketplace' => 'wildberries',
             'fulfillment_type' => 'FBO',
             'sku' => 'SKU-UZ-1',
             'product_name' => 'Этикетка 58x40',
