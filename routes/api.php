@@ -590,6 +590,12 @@ Route::prefix('catalog-health')->middleware('sellico.permission')->group(functio
 
 Route::prefix('fbs-orders')->middleware('sellico.permission')->group(function () {
     Route::get('/', [FbsOrdersController::class, 'index'])->name('fbs-orders.index');
+    Route::get('/cancel-reasons', [FbsOrdersController::class, 'cancelReasons'])->name('fbs-orders.cancel-reasons');
+    Route::post('/batch-confirm', [FbsOrdersController::class, 'batchConfirm'])->name('fbs-orders.batch-confirm');
+    Route::post('/labels/batch', [FbsOrdersController::class, 'batchLabels'])->name('fbs-orders.labels.batch');
+    Route::get('/supplies', [FbsOrdersController::class, 'listSupplies'])->name('fbs-orders.supplies.index');
+    Route::post('/supplies', [FbsOrdersController::class, 'createSupply'])->name('fbs-orders.supplies.store');
+    Route::post('/supplies/{supplyId}/deliver', [FbsOrdersController::class, 'deliverSupply'])->name('fbs-orders.supplies.deliver');
     Route::post('/{orderId}/confirm', [FbsOrdersController::class, 'confirm'])->name('fbs-orders.confirm');
     Route::post('/{orderId}/cancel', [FbsOrdersController::class, 'cancel'])->name('fbs-orders.cancel');
     Route::get('/{orderId}/label', [FbsOrdersController::class, 'label'])->name('fbs-orders.label');
@@ -599,6 +605,10 @@ Route::prefix('promotions')->middleware('sellico.permission')->group(function ()
     Route::get('/', [PromotionsHubController::class, 'index'])->name('promotions.index');
     Route::post('/discount-preview', [PromotionsHubController::class, 'preview'])->name('promotions.preview');
     Route::post('/uzum/apply-price', [PromotionsHubController::class, 'applyUzumPrice'])->name('promotions.uzum.apply-price');
+    Route::post('/uzum/apply-batch', [PromotionsHubController::class, 'applyUzumBatch'])->name('promotions.uzum.apply-batch');
+    Route::get('/{promotionId}/products', [PromotionsHubController::class, 'products'])->name('promotions.products');
+    Route::post('/{promotionId}/activate', [PromotionsHubController::class, 'activate'])->name('promotions.activate');
+    Route::post('/{promotionId}/deactivate', [PromotionsHubController::class, 'deactivate'])->name('promotions.deactivate');
 });
 
 /*
