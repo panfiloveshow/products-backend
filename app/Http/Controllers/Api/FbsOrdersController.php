@@ -47,6 +47,7 @@ final class FbsOrdersController extends Controller
     {
         $data = $request->validate([
             'integration_id' => 'required|integer|min:1',
+            'supply_id' => 'nullable|string|max:120',
         ]);
 
         $integration = Integration::query()->find((int) $data['integration_id']);
@@ -54,12 +55,63 @@ final class FbsOrdersController extends Controller
             return response()->json(['message' => 'Интеграция не найдена в текущем рабочем пространстве.'], 404);
         }
 
-        $result = $this->fbsOrders->confirmOrder($integration, $orderId);
+        $result = $this->fbsOrders->confirmOrder($integration, $orderId, $data['supply_id'] ?? null);
 
         return response()->json([
             'success' => $result['ok'],
             'message' => $result['message'],
             'data' => $result['data'] ?? null,
+        ], $result['status']);
+    }
+
+    /**
+     * POST /api/fbs-orders/batch-confirm
+     */
+    public function batchConfirm(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'integration_id' => 'required|integer|min:1',
+            'order_ids' => 'required|array|min:1|max:50',
+            'order_ids.*' => 'required|string|max:120',
+            'supply_id' => 'nullable|string|max:120',
+        ]);
+
+        $integration = Integration::query()->find((int) $data['integration_id']);
+        if (! $integration) {
+            return response()->json(['message' => 'Интеграция не найдена в текущем рабочем пространстве.'], 404);
+        }
+
+        $result = $this->fbsOrders->batchConfirmOrders($integration, $data['order_ids'], $data['supply_id'] ?? null);
+
+        return response()->json([
+            'success' => $result['ok'],
+            'message' => $result['message'],
+            'data' => $result['data'],
+        ], $result['status']);
+    }
+
+    /**
+     * GET /api/fbs-orders/cancel-reasons?integration_id=...&order_id=...
+     */
+    public function cancelReasons(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'integration_id' => 'required|integer|min:1',
+            'order_id' => 'nullable|string|max:120',
+        ]);
+
+        $integration = Integration::query()->find((int) $data['integration_id']);
+        if (! $integration) {
+            return response()->json(['message' => 'Интеграция не найдена в текущем рабочем пространстве.'], 404);
+        }
+
+        $result = $this->fbsOrders->listCancelReasons($integration, $data['order_id'] ?? null);
+
+        return response()->json([
+            'success' => $result['ok'],
+            'requires_reason' => $result['requires_reason'],
+            'reasons' => $result['reasons'],
+            'message' => $result['message'] ?? null,
         ], $result['status']);
     }
 
@@ -70,6 +122,7 @@ final class FbsOrdersController extends Controller
     {
         $data = $request->validate([
             'integration_id' => 'required|integer|min:1',
+            'reason_id' => 'nullable|string|max:100',
             'reason' => 'nullable|string|max:250',
         ]);
 
@@ -78,7 +131,7 @@ final class FbsOrdersController extends Controller
             return response()->json(['message' => 'Интеграция не найдена в текущем рабочем пространстве.'], 404);
         }
 
-        $result = $this->fbsOrders->cancelOrder($integration, $orderId, $data['reason'] ?? null);
+        $result = $this->fbsOrders->cancelOrder($integration, $orderId, $data['reason'] ?? null, $data['reason_id'] ?? null);
 
         return response()->json([
             'success' => $result['ok'],
@@ -112,5 +165,103 @@ final class FbsOrdersController extends Controller
             'Content-Type' => $result['content_type'] ?? 'application/pdf',
             'Content-Disposition' => 'attachment; filename="' . ($result['filename'] ?? 'label.pdf') . '"',
         ]);
+    }
+
+    /**
+     * POST /api/fbs-orders/labels/batch
+     */
+    public function batchLabels(Request $request): Response
+    {
+        $data = $request->validate([
+            'integration_id' => 'required|integer|min:1',
+            'order_ids' => 'required|array|min:1|max:50',
+            'order_ids.*' => 'required|string|max:120',
+        ]);
+
+        $integration = Integration::query()->find((int) $data['integration_id']);
+        if (! $integration) {
+            return response()->json(['message' => 'Интеграция не найдена в текущем рабочем пространстве.'], 404);
+        }
+
+        $result = $this->fbsOrders->fetchBatchLabels($integration, $data['order_ids']);
+        if (! $result['ok']) {
+            return response()->json([
+                'message' => $result['message'] ?? 'Не удалось выгрузить пакет этикеток.',
+            ], $result['status']);
+        }
+
+        return response($result['body'] ?? '', 200, [
+            'Content-Type' => $result['content_type'] ?? 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="' . ($result['filename'] ?? 'labels.pdf') . '"',
+        ]);
+    }
+
+    /**
+     * GET /api/fbs-orders/supplies?integration_id=...
+     */
+    public function listSupplies(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'integration_id' => 'required|integer|min:1',
+        ]);
+
+        $integration = Integration::query()->find((int) $data['integration_id']);
+        if (! $integration) {
+            return response()->json(['message' => 'Интеграция не найдена в текущем рабочем пространстве.'], 404);
+        }
+
+        $result = $this->fbsOrders->listWbSupplies($integration);
+
+        return response()->json([
+            'success' => $result['ok'],
+            'items' => $result['items'],
+            'message' => $result['message'] ?? null,
+        ], $result['status']);
+    }
+
+    /**
+     * POST /api/fbs-orders/supplies
+     */
+    public function createSupply(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'integration_id' => 'required|integer|min:1',
+            'name' => 'nullable|string|max:120',
+        ]);
+
+        $integration = Integration::query()->find((int) $data['integration_id']);
+        if (! $integration) {
+            return response()->json(['message' => 'Интеграция не найдена в текущем рабочем пространстве.'], 404);
+        }
+
+        $result = $this->fbsOrders->createWbSupply($integration, $data['name'] ?? null);
+
+        return response()->json([
+            'success' => $result['ok'],
+            'message' => $result['message'],
+            'data' => $result['data'] ?? null,
+        ], $result['status']);
+    }
+
+    /**
+     * POST /api/fbs-orders/supplies/{supplyId}/deliver
+     */
+    public function deliverSupply(Request $request, string $supplyId): JsonResponse
+    {
+        $data = $request->validate([
+            'integration_id' => 'required|integer|min:1',
+        ]);
+
+        $integration = Integration::query()->find((int) $data['integration_id']);
+        if (! $integration) {
+            return response()->json(['message' => 'Интеграция не найдена в текущем рабочем пространстве.'], 404);
+        }
+
+        $result = $this->fbsOrders->deliverWbSupply($integration, $supplyId);
+
+        return response()->json([
+            'success' => $result['ok'],
+            'message' => $result['message'],
+        ], $result['status']);
     }
 }
