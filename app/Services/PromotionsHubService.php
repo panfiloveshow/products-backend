@@ -174,7 +174,7 @@ final class PromotionsHubService
             ->where('integration_id', $integration->id)
             ->get([
                 'id',
-                'marketplace_product_id',
+                'marketplace_id',
                 'sku',
                 'vendor_code',
                 'name',
@@ -183,14 +183,25 @@ final class PromotionsHubService
                 'cost_price',
                 'stock',
                 'images',
+                'ozon_data',
+                'wb_data',
+                'yandex_data',
             ]);
 
         $byNative = [];
         $bySku = [];
         $byVendor = [];
         foreach ($products as $p) {
-            if (! empty($p->marketplace_product_id)) {
-                $byNative[(string) $p->marketplace_product_id] = $p;
+            $nativeCandidates = [
+                $p->marketplace_id,
+                is_array($p->ozon_data) ? ($p->ozon_data['product_id'] ?? $p->ozon_data['id'] ?? null) : null,
+                is_array($p->wb_data) ? ($p->wb_data['nmID'] ?? $p->wb_data['nmId'] ?? null) : null,
+                is_array($p->yandex_data) ? ($p->yandex_data['offerId'] ?? null) : null,
+            ];
+            foreach ($nativeCandidates as $cand) {
+                if ($cand !== null && trim((string) $cand) !== '') {
+                    $byNative[trim((string) $cand)] = $p;
+                }
             }
             if (! empty($p->sku)) {
                 $bySku[(string) $p->sku] = $p;
