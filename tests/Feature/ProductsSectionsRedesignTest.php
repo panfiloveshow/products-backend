@@ -294,7 +294,7 @@ class ProductsSectionsRedesignTest extends TestCase
         ]);
         Product::create([
             'integration_id' => $uzum->id,
-            'marketplace' => 'wildberries',
+            'marketplace' => 'ozon', // mirrors prod duplicates with differing marketplace aliases (e.g. yandex vs yandex_market)
             'sku' => '8-01/1028',
             'name' => 'Термоэтикетки 75x120 мм (дубль)',
             'price' => 20380,
