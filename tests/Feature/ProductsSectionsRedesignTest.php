@@ -346,7 +346,7 @@ class ProductsSectionsRedesignTest extends TestCase
 
         // 1. Simulate at 18000 (lower than 20380): margin must be ~18.48%, NEVER > 26.78%
         $simResp = $this->withHeader('X-Sellico-Workspace', '101')
-            ->postJson('/api/promotions/simulate', [
+            ->postJson('/api/promotions/discount-preview', [
                 'integration_id' => $uzum->id,
                 'sku' => '8-01/1028',
                 'target_price' => 18000,
