@@ -121,16 +121,50 @@ final class PromotionsHubService
         }
 
         $commissionPct = (float) ($ue?->commission_percent ?? 0);
+        $additionalCommissionPct = (float) ($ue?->additional_commission_percent ?? 0);
         $acquiringPct = (float) ($ue?->acquiring_percent ?? 0);
         $taxPct = (float) ($ue?->tax_percent ?? 0);
+        $vatPct = (float) ($ue?->vat_percent ?? 0);
         $drrPct = (float) ($ue?->drr_percent ?? 0);
+        $ourSharePct = (float) ($ue?->our_share_percent ?? 0);
 
-        $fixedUnitCosts = (float) ($ue?->logistics_per_unit ?? 0)
-            + (float) ($ue?->storage_per_unit ?? 0)
+        $mpData = is_array($ue?->marketplace_data) ? $ue->marketplace_data : [];
+        $salesCount = max(0, (int) ($ue?->sales_count ?? 0));
+
+        $logisticsPerUnit = (float) ($ue?->logistics_per_unit ?? 0);
+        if ($logisticsPerUnit <= 0 && isset($mpData['logistics_fee_per_unit']) && is_numeric($mpData['logistics_fee_per_unit'])) {
+            $logisticsPerUnit = max(0.0, (float) $mpData['logistics_fee_per_unit']);
+        }
+        if ($logisticsPerUnit <= 0 && $salesCount > 0 && (float) ($ue?->logistics_cost ?? 0) > 0) {
+            $logisticsPerUnit = (float) $ue->logistics_cost / $salesCount;
+        }
+
+        $storagePerUnit = (float) ($ue?->storage_per_unit ?? 0);
+        if ($storagePerUnit <= 0 && $salesCount > 0 && (float) ($ue?->storage_cost ?? 0) > 0) {
+            $storagePerUnit = (float) $ue->storage_cost / $salesCount;
+        }
+
+        $explicitFixedCosts = $logisticsPerUnit
+            + $storagePerUnit
             + (float) ($ue?->packaging_cost ?? 0)
             + (float) ($ue?->expected_return_cost ?? 0);
 
-        $variableRate = ($commissionPct + $acquiringPct + $taxPct + $drrPct) / 100.0;
+        $variableRatePct = $commissionPct + $additionalCommissionPct + $acquiringPct + $taxPct + $vatPct + $drrPct + $ourSharePct;
+        $variableRate = $variableRatePct / 100.0;
+
+        // Reconcile fixed per-unit overhead against actual unit_economics total_costs_per_unit
+        // so simulated profit at current price matches UE 1-to-1 across WB, Ozon, YM, and Uzum.
+        $ueBasePrice = (float) ($ue?->price ?? $currentPrice);
+        $ueTotalPerUnit = (float) ($ue?->total_costs_per_unit ?? 0);
+        if ($ueTotalPerUnit <= 0 && $salesCount > 0 && (float) ($ue?->total_costs ?? 0) > 0) {
+            $ueTotalPerUnit = (float) $ue->total_costs / $salesCount;
+        }
+        $impliedFixedCosts = ($ueTotalPerUnit > 0 && $ueBasePrice > 0)
+            ? max(0.0, $ueTotalPerUnit - $costPrice - ($ueBasePrice * $variableRate))
+            : 0.0;
+
+        $fixedUnitCosts = $impliedFixedCosts > 0 ? $impliedFixedCosts : $explicitFixedCosts;
+
         $projectedVariable = $targetPrice * $variableRate;
         $projectedTotalCosts = $costPrice + $projectedVariable + $fixedUnitCosts;
         $projectedProfit = $targetPrice - $projectedTotalCosts;
@@ -148,6 +182,9 @@ final class PromotionsHubService
             'target_price' => round($targetPrice, 2),
             'discount_percent' => round($discountFromBase, 1),
             'cost_price' => $costPrice > 0 ? round($costPrice, 2) : null,
+            'variable_rate_percent' => round($variableRatePct, 2),
+            'variable_costs_per_unit' => round($projectedVariable, 2),
+            'fixed_costs_per_unit' => round($fixedUnitCosts, 2),
             'current_margin_percent' => $ue?->margin_percent !== null ? round((float) $ue->margin_percent, 2) : null,
             'projected_profit_per_unit' => round($projectedProfit, 2),
             'projected_margin_percent' => round($projectedMargin, 2),
@@ -265,7 +302,10 @@ final class PromotionsHubService
         $products = Product::query()
             ->where('integration_id', $integration->id)
             ->orderByDesc('stock')
-            ->get();
+            ->orderByDesc('updated_at')
+            ->get()
+            ->unique('sku')
+            ->values();
 
         /** @var Collection<string, UnitEconomics> $ueBySku */
         $ueBySku = UnitEconomics::query()
@@ -276,7 +316,7 @@ final class PromotionsHubService
             ->unique('sku')
             ->keyBy('sku');
 
-        $search = mb_strtolower(trim((string) ($filters['search'] ?? '')));
+        $search = $this->normalizeSearch((string) ($filters['search'] ?? ''));
         $onlyDiscounted = ! empty($filters['only_discounted']);
         $rows = [];
 
@@ -295,15 +335,15 @@ final class PromotionsHubService
             }
 
             if ($search !== '') {
-                $haystack = mb_strtolower(($product->name ?? '') . ' ' . $product->sku . ' ' . ($product->vendor_code ?? ''));
+                $haystack = $this->normalizeSearch(($product->name ?? '') . ' ' . $product->sku . ' ' . ($product->vendor_code ?? ''));
                 if (! str_contains($haystack, $search)) {
                     continue;
                 }
             }
 
-            $marginPercent = $ue?->margin_percent !== null ? round((float) $ue->margin_percent, 2) : null;
-            $netProfit = $ue?->net_profit_per_unit !== null ? round((float) $ue->net_profit_per_unit, 2) : null;
             $costPrice = (float) ($product->cost_price ?: ($ue?->cost_price ?? 0));
+            $marginPercent = ($costPrice > 0 && $ue?->margin_percent !== null) ? round((float) $ue->margin_percent, 2) : null;
+            $netProfit = ($costPrice > 0 && $ue?->net_profit_per_unit !== null) ? round((float) $ue->net_profit_per_unit, 2) : null;
 
             $marginStatus = 'unknown';
             if ($marginPercent !== null) {
@@ -503,6 +543,13 @@ final class PromotionsHubService
 
             return ['supported' => true, 'items' => [], 'note' => 'Календарь акций Яндекс Маркета временно недоступен.'];
         }
+    }
+
+    private function normalizeSearch(string $value): string
+    {
+        $lower = mb_strtolower(trim($value));
+
+        return str_replace(['х', '×', 'ё'], ['x', 'x', 'е'], $lower);
     }
 
     private function normalizeMarketplace(string $marketplace): string

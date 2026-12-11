@@ -19,6 +19,7 @@ use Illuminate\Support\Collection;
 final class CatalogHealthService
 {
     public const LOW_STOCK_DAYS = 14;
+    public const OVERSTOCK_DAYS = 120;
     public const LOW_MARGIN_PERCENT = 10.0;
     public const HIGH_RETURN_PERCENT = 15.0;
 
@@ -33,7 +34,11 @@ final class CatalogHealthService
 
         $products = Product::query()
             ->where('integration_id', $integration->id)
-            ->get();
+            ->orderByDesc('stock')
+            ->orderByDesc('updated_at')
+            ->get()
+            ->unique('sku')
+            ->values();
 
         if ($products->isEmpty()) {
             return [
@@ -116,9 +121,9 @@ final class CatalogHealthService
         $summary['total_storage_cost'] = round($summary['total_storage_cost'], 2);
 
         $issueFilter = trim((string) ($filters['issue'] ?? 'all'));
-        $search = mb_strtolower(trim((string) ($filters['search'] ?? '')));
+        $search = $this->normalizeSearch((string) ($filters['search'] ?? ''));
 
-        $filtered = array_values(array_filter($rows, static function (array $row) use ($issueFilter, $search): bool {
+        $filtered = array_values(array_filter($rows, function (array $row) use ($issueFilter, $search): bool {
             if ($issueFilter === 'healthy') {
                 if ($row['issues'] !== []) {
                     return false;
@@ -130,7 +135,7 @@ final class CatalogHealthService
             }
 
             if ($search !== '') {
-                $haystack = mb_strtolower(
+                $haystack = $this->normalizeSearch(
                     ($row['name'] ?? '') . ' ' . ($row['sku'] ?? '') . ' ' . ($row['vendor_code'] ?? '')
                 );
                 if (! str_contains($haystack, $search)) {
@@ -263,10 +268,10 @@ final class CatalogHealthService
             ? (int) floor($stock / $avgDailySales)
             : null;
 
-        $marginPercent = $ue !== null && $ue->margin_percent !== null
+        $marginPercent = ($costPrice > 0 && $ue !== null && $ue->margin_percent !== null)
             ? round((float) $ue->margin_percent, 2)
             : null;
-        $netProfitPerUnit = $ue !== null && $ue->net_profit_per_unit !== null
+        $netProfitPerUnit = ($costPrice > 0 && $ue !== null && $ue->net_profit_per_unit !== null)
             ? round((float) $ue->net_profit_per_unit, 2)
             : null;
 
@@ -293,15 +298,18 @@ final class CatalogHealthService
         } elseif ($daysOfStock !== null && $daysOfStock < self::LOW_STOCK_DAYS) {
             $issues[] = 'low_stock';
             $severity += ($daysOfStock < 5 ? 40 : 25);
-        } elseif ($stock > 0 && $sales30d === 0 && $avgDailySales <= 0.0) {
+        } elseif (
+            ($stock > 0 && $sales30d === 0 && $avgDailySales <= 0.0)
+            || ($stock > 0 && $daysOfStock !== null && $daysOfStock >= self::OVERSTOCK_DAYS)
+        ) {
             $issues[] = 'dead_stock';
             $severity += 22;
         }
 
-        if ($marginPercent !== null && $marginPercent < 0) {
+        if ($costPrice > 0 && $marginPercent !== null && $marginPercent < 0) {
             $issues[] = 'unprofitable';
             $severity += 50;
-        } elseif ($marginPercent !== null && $marginPercent < self::LOW_MARGIN_PERCENT) {
+        } elseif ($costPrice > 0 && $marginPercent !== null && $marginPercent < self::LOW_MARGIN_PERCENT) {
             $issues[] = 'low_margin';
             $severity += 20;
         }
@@ -420,6 +428,10 @@ final class CatalogHealthService
             return sprintf('Высокие возвраты (%.1f%%) — проверьте упаковку, размерную сетку и описание', $returnRate ?? 0.0);
         }
         if (in_array('dead_stock', $issues, true)) {
+            if ($daysOfStock !== null && $daysOfStock >= self::OVERSTOCK_DAYS) {
+                return sprintf('Затоварка: остатка хватит на ~%d дн. — рассмотрите скидку или промо для ускорения оборачиваемости', $daysOfStock);
+            }
+
             return 'Нет продаж при наличии остатка — рассмотрите скидку или обновление карточки в SEO';
         }
         if (in_array('low_margin', $issues, true)) {
@@ -450,6 +462,13 @@ final class CatalogHealthService
             'total_storage_cost' => 0.0,
             'currency' => $currency,
         ];
+    }
+
+    private function normalizeSearch(string $value): string
+    {
+        $lower = mb_strtolower(trim($value));
+
+        return str_replace(['х', '×', 'ё'], ['x', 'x', 'е'], $lower);
     }
 
     private function normalizeMarketplace(string $marketplace): string
