@@ -211,6 +211,7 @@ class UzumClient
         return [
             'Authorization' => $this->apiKey, // без префикса Bearer — требование Uzum
             'Accept' => 'application/json',
+            'Accept-Language' => 'ru-RU',
             'Content-Type' => 'application/json',
             'User-Agent' => self::USER_AGENT,
         ];

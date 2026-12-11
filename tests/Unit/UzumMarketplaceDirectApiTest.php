@@ -76,6 +76,11 @@ class UzumMarketplaceDirectApiTest extends TestCase
         $mp = new UzumMarketplace(['api_key' => 'test-key', 'client_id' => '93581']);
         $products = $mp->getProducts();
 
+        Http::assertSent(static function ($request): bool {
+            return str_contains($request->url(), '/v1/product/shop/93581')
+                && $request->hasHeader('Accept-Language', 'ru-RU');
+        });
+
         $this->assertCount(1, $products);
         $this->assertSame(147.0, $products[0]['depth']);
         $this->assertSame(111.0, $products[0]['width']);
