@@ -2056,8 +2056,6 @@ class UnitEconomicsSynchronizer
                     ? strtoupper($forceFulfillmentType)
                     : strtoupper($inventory?->fulfillment_type ?? 'FBO');
                 $data['fulfillment_type'] = $fulfillmentType;
-                $data['ozon_forecast'] = app(\App\Services\Ozon\OzonForecastEvidence::class)
-                    ->contextForProduct($product, $integrationSettings, $fulfillmentType);
 
                 // === НАЛОГОВАЯ БАЗА: фактическая цена продажи («реализовано со скидкой») ===
                 // Ozon даёт скидки за счёт продавца (компенсируя «Баллами за скидки»), поэтому
