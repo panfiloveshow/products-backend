@@ -8,6 +8,7 @@ use App\Domains\Uzum\Api\ProductsApi as UzumProductsApi;
 use App\Domains\Uzum\Api\UzumClient;
 use App\Domains\Wildberries\Api\WildberriesRequest;
 use App\Models\Integration;
+use App\Models\Product;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -44,7 +45,7 @@ final class FbsOrdersService
             ],
         };
 
-        $allItems = $result['items'];
+        $allItems = $this->enrichOrderImages($integration->id, $result['items']);
         $counts = [
             'all' => count($allItems),
             'new' => 0,
@@ -66,7 +67,8 @@ final class FbsOrdersService
             }
         }
 
-        $filtered = array_values(array_filter($allItems, static function (array $order) use ($statusFilter, $search): bool {
+        $normalizedSearch = $this->normalizeSearch($search);
+        $filtered = array_values(array_filter($allItems, function (array $order) use ($statusFilter, $normalizedSearch): bool {
             if ($statusFilter !== '' && $statusFilter !== 'all') {
                 if ($statusFilter === 'overdue') {
                     if (empty($order['is_overdue'])) {
@@ -77,7 +79,7 @@ final class FbsOrdersService
                 }
             }
 
-            if ($search !== '') {
+            if ($normalizedSearch !== '') {
                 $parts = [
                     (string) ($order['external_id'] ?? ''),
                     (string) ($order['warehouse_name'] ?? ''),
@@ -86,7 +88,7 @@ final class FbsOrdersService
                     $parts[] = (string) ($item['sku'] ?? '');
                     $parts[] = (string) ($item['name'] ?? '');
                 }
-                if (! str_contains(mb_strtolower(implode(' ', $parts)), $search)) {
+                if (! str_contains($this->normalizeSearch(implode(' ', $parts)), $normalizedSearch)) {
                     return false;
                 }
             }
@@ -449,7 +451,7 @@ final class FbsOrdersService
                 continue;
             }
             $qty = max(1, (int) ($item['amount'] ?? $item['quantity'] ?? 1));
-            $unitPrice = (float) ($item['price'] ?? 0);
+            $unitPrice = $this->extractMoney($item['price'] ?? 0);
             $totalAmount += $unitPrice * $qty;
             $orderItems[] = [
                 'sku' => (string) ($item['skuTitle'] ?? $item['barcode'] ?? $item['skuId'] ?? $item['id'] ?? ''),
@@ -683,7 +685,7 @@ final class FbsOrdersService
                 continue;
             }
             $qty = max(1, (int) ($item['quantity'] ?? 1));
-            $unitPrice = (float) ($item['price'] ?? 0);
+            $unitPrice = $this->extractMoney($item['price'] ?? 0);
             $totalAmount += $unitPrice * $qty;
             $orderItems[] = [
                 'sku' => (string) ($item['offer_id'] ?? $item['sku'] ?? ''),
@@ -701,7 +703,7 @@ final class FbsOrdersService
             'created_at' => $this->parseTimestamp($row['in_process_at'] ?? null),
             'shipment_deadline' => $deadline,
             'is_overdue' => $isOverdue,
-            'warehouse_name' => (string) ($row['delivery_method']['warehouse'] ?? 'FBS Ozon'),
+            'warehouse_name' => (string) ($row['delivery_method']['warehouse'] ?? $row['delivery_method']['name'] ?? 'FBS Ozon'),
             'total_amount' => round($totalAmount, 2),
             'currency' => 'RUB',
             'items' => $orderItems,
@@ -791,7 +793,7 @@ final class FbsOrdersService
                 continue;
             }
             $qty = max(1, (int) ($item['count'] ?? 1));
-            $unitPrice = (float) ($item['price'] ?? 0);
+            $unitPrice = $this->extractMoney($item['price'] ?? 0);
             $totalAmount += $unitPrice * $qty;
             $orderItems[] = [
                 'sku' => (string) ($item['offerId'] ?? $item['shopSku'] ?? ''),
@@ -848,6 +850,96 @@ final class FbsOrdersService
     private function defaultCapabilities(): array
     {
         return ['can_confirm' => false, 'can_cancel' => false, 'can_print_label' => false];
+    }
+
+    /**
+     * Извлекает числовую сумму из скаляра, строки или Ozon v4 money-объекта {"amount": "31064", "currency": "RUB"}.
+     */
+    private function extractMoney(mixed $raw): float
+    {
+        if (is_array($raw)) {
+            $raw = $raw['amount'] ?? $raw['value'] ?? $raw['price'] ?? 0;
+        }
+        if (is_string($raw)) {
+            $raw = str_replace([' ', "\u{00A0}", ','], ['', '', '.'], trim($raw));
+        }
+
+        return is_numeric($raw) ? (float) $raw : 0.0;
+    }
+
+    /**
+     * Подставляет миниатюры товаров из локальной таблицы products в позиции FBS-заказов.
+     *
+     * @param  array<int, array<string, mixed>>  $orders
+     * @return array<int, array<string, mixed>>
+     */
+    private function enrichOrderImages(int $integrationId, array $orders): array
+    {
+        if ($orders === []) {
+            return $orders;
+        }
+
+        $skus = [];
+        foreach ($orders as $order) {
+            foreach ((array) ($order['items'] ?? []) as $item) {
+                $sku = trim((string) ($item['sku'] ?? ''));
+                if ($sku !== '' && empty($item['image_url'])) {
+                    $skus[$sku] = true;
+                }
+            }
+        }
+
+        if ($skus === []) {
+            return $orders;
+        }
+
+        $skuList = array_keys($skus);
+        $imageByKey = [];
+        $products = Product::query()
+            ->where('integration_id', $integrationId)
+            ->where(static function ($q) use ($skuList): void {
+                $q->whereIn('sku', $skuList)->orWhereIn('vendor_code', $skuList);
+            })
+            ->get(['sku', 'vendor_code', 'images']);
+
+        foreach ($products as $product) {
+            $images = is_array($product->images) ? $product->images : [];
+            $first = null;
+            if (isset($images[0])) {
+                $first = is_string($images[0]) ? $images[0] : ($images[0]['url'] ?? $images[0]['src'] ?? null);
+            }
+            if (! is_string($first) || $first === '') {
+                continue;
+            }
+            if ($product->sku) {
+                $imageByKey[(string) $product->sku] = $first;
+            }
+            if ($product->vendor_code) {
+                $imageByKey[(string) $product->vendor_code] = $first;
+            }
+        }
+
+        if ($imageByKey === []) {
+            return $orders;
+        }
+
+        foreach ($orders as &$order) {
+            foreach ($order['items'] as &$item) {
+                $sku = trim((string) ($item['sku'] ?? ''));
+                if (empty($item['image_url']) && $sku !== '' && isset($imageByKey[$sku])) {
+                    $item['image_url'] = $imageByKey[$sku];
+                }
+            }
+            unset($item);
+        }
+        unset($order);
+
+        return $orders;
+    }
+
+    private function normalizeSearch(string $value): string
+    {
+        return str_replace(['х', '×', 'ё'], ['x', 'x', 'е'], mb_strtolower(trim($value)));
     }
 
     private function normalizeMarketplace(string $marketplace): string
