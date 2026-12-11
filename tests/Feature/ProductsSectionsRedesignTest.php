@@ -378,4 +378,55 @@ class ProductsSectionsRedesignTest extends TestCase
 
         $this->assertEqualsWithDelta(255 * 7400, (float) $health->json('data.summary.frozen_capital'), 0.01);
     }
+
+    public function test_ozon_v4_fbs_orders_parses_object_price_instead_of_one_ruble(): void
+    {
+        config()->set('services.sellico.skip_permission_check', true);
+
+        $ozon = Integration::create([
+            'id' => 9105,
+            'work_space_id' => 101,
+            'name' => 'Ozon FBS v4',
+            'marketplace' => 'ozon',
+            'credentials' => ['client_id' => '12345', 'api_key' => 'ozon-secret'],
+            'is_active' => true,
+        ]);
+
+        Product::create([
+            'integration_id' => $ozon->id,
+            'marketplace' => 'ozon',
+            'sku' => 'TITST14',
+            'name' => 'Выхлопная система TITAN',
+            'price' => 31064,
+            'images' => ['https://cdn1.ozone.ru/s3/multimedia-1/test.jpg'],
+        ]);
+
+        Http::fake([
+            'https://api-seller.ozon.ru/v4/posting/fbs/list' => Http::response([
+                'postings' => [[
+                    'posting_number' => '84348490-0165-1',
+                    'status' => 'delivered',
+                    'in_process_at' => now()->subDays(2)->toIso8601String(),
+                    'shipment_date' => now()->subDay()->toIso8601String(),
+                    'delivery_method' => ['warehouse' => 'Самара FBS'],
+                    'products' => [[
+                        'offer_id' => 'TITST14',
+                        'name' => 'Комплект выхлопной системы Спорт',
+                        'sku' => 6412653486,
+                        'quantity' => 2,
+                        'price' => ['amount' => '31064', 'currency' => 'RUB'],
+                    ]],
+                ]],
+            ]),
+        ]);
+
+        $resp = $this->withHeader('X-Sellico-Workspace', '101')
+            ->getJson("/api/fbs-orders?integration_id={$ozon->id}")
+            ->assertOk()
+            ->assertJsonPath('data.items.0.external_id', '84348490-0165-1')
+            ->assertJsonPath('data.items.0.items.0.image_url', 'https://cdn1.ozone.ru/s3/multimedia-1/test.jpg');
+
+        $this->assertEqualsWithDelta(62128.0, (float) $resp->json('data.items.0.total_amount'), 0.01);
+        $this->assertEqualsWithDelta(31064.0, (float) $resp->json('data.items.0.items.0.price'), 0.01);
+    }
 }
