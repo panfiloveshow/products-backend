@@ -130,4 +130,9 @@ return [
         'service_token' => env('SELLICO_SERVICE_TOKEN'),
     ],
 
+    'shipments' => [
+        'webhook_url' => env('SHIPMENTS_WEBHOOK_URL'),
+        'webhook_secret' => env('SHIPMENTS_WEBHOOK_SECRET'),
+    ],
+
 ];

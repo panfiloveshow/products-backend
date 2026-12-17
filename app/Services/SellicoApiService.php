@@ -727,8 +727,8 @@ class SellicoApiService
      * @param  string  $title  Человекочитаемый заголовок.
      * @param  string|null  $description  Доп. описание.
      * @param  array<string,mixed>  $meta  Произвольные метаданные (entity_type, entity_id, counters).
-     * @param  string|null  $token  Пользовательский токен. Если null — берётся из текущей сессии
-     *                              ($this->accessToken или cache 'sellico_user_access_token').
+     * @param  string|null  $token  Пользовательский токен. Если null — берётся только явный
+     *                              $this->accessToken текущей сессии (глобальный кэш не используется).
      *                              Если user-токен не найден — activity НЕ отправляется.
      */
     public function sendActivity(
@@ -746,7 +746,9 @@ class SellicoApiService
             ];
         }
 
-        $token = $token ?? $this->accessToken ?? Cache::get('sellico_user_access_token');
+        $token = is_string($token) && trim($token) !== ''
+            ? $token
+            : (is_string($this->accessToken) && trim($this->accessToken) !== '' ? $this->accessToken : null);
 
         if (! $token) {
             Log::info('Sellico sendActivity skipped: нет пользовательского токена', [

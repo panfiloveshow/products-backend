@@ -8,16 +8,21 @@ use App\Models\InventoryWarehouse;
 use App\Services\Ozon\OzonCredentialHealthService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 
 class GenerateAlertsJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public int $tries = 1;
+    public int $tries = 2;
+
+    /** @var list<int> */
+    public array $backoff = [60, 300];
 
     public int $timeout = 600;
 
@@ -37,123 +42,178 @@ class GenerateAlertsJob implements ShouldQueue
         ]);
     }
 
+    public function failed(\Throwable $e): void
+    {
+        Log::error('GenerateAlertsJob failed', [
+            'error' => $e->getMessage(),
+            'exception' => $e::class,
+        ]);
+    }
+
     /**
-     * Генерирует алерты для warehouses с указанным stock_status.
-     *
-     * Оптимизация (H7): раньше для каждого warehouse делался отдельный
-     * SELECT к inventory_alerts → N+1. Теперь подгружаем активные алерты одним
-     * запросом в keyed-set и чекаем принадлежность в памяти.
+     * Генерирует алерты для warehouses с указанным stock_status чанками по 500 записей.
      */
     private function generateAlertsForStatus(string $status, int $priority, string $action): int
     {
-        $warehouses = InventoryWarehouse::where('stock_status', $status)->get();
-        if ($warehouses->isEmpty()) {
-            return 0;
-        }
-
         $alertType = $status === 'critical' ? 'critical' : 'warning';
-
-        // Одной выборкой тянем все уже существующие активные алерты по данным SKU+warehouse_id.
-        $skus = $warehouses->pluck('sku')->filter()->unique()->all();
-        $warehouseIds = $warehouses->pluck('warehouse_id')->filter()->unique()->all();
-        // SKU чанками: на больших каталогах суммарные биндинги whereIn
-        // превышали лимит Postgres 65535 и джоб падал (PDO HY000).
-        $existingKeys = collect();
-        $integrationIds = $warehouses->pluck('integration_id')->filter()->unique()->all();
-        foreach (array_chunk($skus, 5000) as $skuChunk) {
-            $existingKeys = $existingKeys->merge(
-                InventoryAlert::query()
-                    ->whereIn('integration_id', $integrationIds)
-                    ->whereIn('sku', $skuChunk)
-                    ->whereIn('warehouse_id', $warehouseIds)
-                    ->where('type', $alertType)
-                    ->where('is_resolved', false)
-                    ->get(['integration_id', 'sku', 'warehouse_id'])
-                    ->map(fn ($row) => $row->integration_id.'||'.$row->sku.'||'.$row->warehouse_id)
-            );
-        }
-        $existingKeys = $existingKeys->flip(); // flip → O(1) проверка через isset
-
         $created = 0;
-        foreach ($warehouses as $warehouse) {
-            $key = $warehouse->integration_id.'||'.$warehouse->sku.'||'.$warehouse->warehouse_id;
-            if (isset($existingKeys[$key])) {
-                continue;
-            }
+        /** @var array<string, bool> $existingKeys */
+        $existingKeys = [];
 
-            $message = $status === 'critical'
-                ? "Критически низкий остаток: {$warehouse->quantity} шт. на складе {$warehouse->warehouse_name}"
-                : "Низкий остаток: {$warehouse->quantity} шт. ({$warehouse->days_of_stock} дней) на складе {$warehouse->warehouse_name}";
+        InventoryWarehouse::withoutGlobalScopes()
+            ->where('stock_status', $status)
+            ->chunkById(500, function (Collection $warehouses) use ($status, $priority, $action, $alertType, &$existingKeys, &$created): void {
+                $skus = $warehouses->pluck('sku')->filter()->unique()->values()->all();
+                if ($skus === []) {
+                    return;
+                }
 
-            InventoryAlert::create([
-                'integration_id' => $warehouse->integration_id,
-                'sku' => $warehouse->sku,
-                'warehouse_id' => $warehouse->warehouse_id,
-                'warehouse_name' => $warehouse->warehouse_name,
-                'type' => $alertType,
-                'message' => $message,
-                'action' => $action,
-                'priority' => $priority,
-            ]);
-            $created++;
-        }
+                $warehouseIds = $warehouses->pluck('warehouse_id')->filter(fn ($v) => $v !== null)->unique()->values()->all();
+                $integrationIds = $warehouses->pluck('integration_id')->filter(fn ($v) => $v !== null)->unique()->values()->all();
+
+                $existingQuery = InventoryAlert::withoutGlobalScopes()
+                    ->whereIn('sku', $skus)
+                    ->where('type', $alertType)
+                    ->where('is_resolved', false);
+
+                if ($integrationIds !== []) {
+                    $hasNullIntegration = $warehouses->contains(fn ($w) => $w->integration_id === null);
+                    $existingQuery->where(function ($query) use ($integrationIds, $hasNullIntegration): void {
+                        $query->whereIn('integration_id', $integrationIds);
+                        if ($hasNullIntegration) {
+                            $query->orWhereNull('integration_id');
+                        }
+                    });
+                }
+
+                if ($warehouseIds !== []) {
+                    $hasNullWarehouse = $warehouses->contains(fn ($w) => $w->warehouse_id === null);
+                    $existingQuery->where(function ($query) use ($warehouseIds, $hasNullWarehouse): void {
+                        $query->whereIn('warehouse_id', $warehouseIds);
+                        if ($hasNullWarehouse) {
+                            $query->orWhereNull('warehouse_id');
+                        }
+                    });
+                }
+
+                foreach ($existingQuery->get(['integration_id', 'sku', 'warehouse_id']) as $row) {
+                    $existingKeys[$row->integration_id.'||'.$row->sku.'||'.$row->warehouse_id] = true;
+                }
+
+                foreach ($warehouses as $warehouse) {
+                    $key = $warehouse->integration_id.'||'.$warehouse->sku.'||'.$warehouse->warehouse_id;
+                    if (isset($existingKeys[$key])) {
+                        continue;
+                    }
+
+                    $message = $status === 'critical'
+                        ? "Критически низкий остаток: {$warehouse->quantity} шт. на складе {$warehouse->warehouse_name}"
+                        : "Низкий остаток: {$warehouse->quantity} шт. ({$warehouse->days_of_stock} дней) на складе {$warehouse->warehouse_name}";
+
+                    try {
+                        InventoryAlert::withoutGlobalScopes()->create([
+                            'integration_id' => $warehouse->integration_id,
+                            'sku' => $warehouse->sku,
+                            'warehouse_id' => $warehouse->warehouse_id,
+                            'warehouse_name' => $warehouse->warehouse_name,
+                            'type' => $alertType,
+                            'message' => $message,
+                            'action' => $action,
+                            'priority' => $priority,
+                        ]);
+                        $existingKeys[$key] = true;
+                        $created++;
+                    } catch (QueryException $e) {
+                        $sqlState = (string) ($e->errorInfo[0] ?? $e->getCode());
+                        if (in_array($sqlState, ['23505', '23000'], true)) {
+                            $existingKeys[$key] = true;
+
+                            continue;
+                        }
+
+                        throw $e;
+                    }
+                }
+            });
 
         return $created;
     }
 
     /**
-     * Разрешает устаревшие алерты (когда статус склада уже восстановился).
-     *
-     * Оптимизация (H7): раньше для каждого алерта делался SELECT по
-     * inventory_warehouses → N+1. Теперь загружаем warehouses одной выборкой
-     * по набору (sku, warehouse_id) из активных алертов.
+     * Разрешает устаревшие алерты (когда статус склада уже восстановился) чанками по 500 записей.
      */
     private function resolveOutdatedAlerts(): void
     {
-        $activeAlerts = InventoryAlert::active()
+        InventoryAlert::withoutGlobalScopes()
+            ->active()
             ->where('sku', '!=', '__OZON_CREDENTIAL__')
-            ->get();
-        if ($activeAlerts->isEmpty()) {
-            return;
-        }
+            ->chunkById(500, function (Collection $activeAlerts): void {
+                $skus = $activeAlerts->pluck('sku')->filter()->unique()->values()->all();
+                $warehouseIds = $activeAlerts->pluck('warehouse_id')->filter(fn ($v) => $v !== null)->unique()->values()->all();
+                $alertIntegrationIds = $activeAlerts->pluck('integration_id')->filter(fn ($v) => $v !== null)->unique()->values()->all();
 
-        $skus = $activeAlerts->pluck('sku')->filter()->unique()->all();
-        $warehouseIds = $activeAlerts->pluck('warehouse_id')->filter()->unique()->all();
+                /** @var array<string, string|null> $warehouseStatus */
+                $warehouseStatus = [];
+                if ($skus !== []) {
+                    $whQuery = InventoryWarehouse::withoutGlobalScopes()
+                        ->whereIn('sku', $skus);
 
-        // Ключ "{sku}||{warehouse_id}" → stock_status.
-        $warehouseStatus = collect();
-        $alertIntegrationIds = $activeAlerts->pluck('integration_id')->filter()->unique()->all();
-        foreach (array_chunk($skus, 5000) as $skuChunk) {
-            $warehouseStatus = $warehouseStatus->union(
-                InventoryWarehouse::query()
-                    ->whereIn('integration_id', $alertIntegrationIds)
-                    ->whereIn('sku', $skuChunk)
-                    ->whereIn('warehouse_id', $warehouseIds)
-                    ->get(['integration_id', 'sku', 'warehouse_id', 'stock_status'])
-                    ->mapWithKeys(fn ($row) => [$row->integration_id.'||'.$row->sku.'||'.$row->warehouse_id => $row->stock_status])
-            );
-        }
+                    if ($alertIntegrationIds !== []) {
+                        $hasNullIntegration = $activeAlerts->contains(fn ($a) => $a->integration_id === null);
+                        $whQuery->where(function ($query) use ($alertIntegrationIds, $hasNullIntegration): void {
+                            $query->whereIn('integration_id', $alertIntegrationIds);
+                            if ($hasNullIntegration) {
+                                $query->orWhereNull('integration_id');
+                            }
+                        });
+                    }
 
-        foreach ($activeAlerts as $alert) {
-            $key = $alert->integration_id.'||'.$alert->sku.'||'.$alert->warehouse_id;
-            $status = $warehouseStatus->get($key);
+                    if ($warehouseIds !== []) {
+                        $hasNullWarehouse = $activeAlerts->contains(fn ($a) => $a->warehouse_id === null);
+                        $whQuery->where(function ($query) use ($warehouseIds, $hasNullWarehouse): void {
+                            $query->whereIn('warehouse_id', $warehouseIds);
+                            if ($hasNullWarehouse) {
+                                $query->orWhereNull('warehouse_id');
+                            }
+                        });
+                    }
 
-            if ($status === null) {
-                $alert->resolve();
+                    foreach ($whQuery->get(['integration_id', 'sku', 'warehouse_id', 'stock_status']) as $row) {
+                        $warehouseStatus[$row->integration_id.'||'.$row->sku.'||'.$row->warehouse_id] = $row->stock_status;
+                    }
+                }
 
-                continue;
-            }
+                $idsToResolve = [];
+                foreach ($activeAlerts as $alert) {
+                    $key = $alert->integration_id.'||'.$alert->sku.'||'.$alert->warehouse_id;
+                    $status = $warehouseStatus[$key] ?? null;
 
-            if ($alert->type === 'critical' && $status !== 'critical') {
-                $alert->resolve();
+                    if ($status === null) {
+                        $idsToResolve[] = $alert->id;
 
-                continue;
-            }
+                        continue;
+                    }
 
-            if ($alert->type === 'warning' && ! in_array($status, ['critical', 'low'], true)) {
-                $alert->resolve();
-            }
-        }
+                    if ($alert->type === 'critical' && $status !== 'critical') {
+                        $idsToResolve[] = $alert->id;
+
+                        continue;
+                    }
+
+                    if ($alert->type === 'warning' && ! in_array($status, ['critical', 'low'], true)) {
+                        $idsToResolve[] = $alert->id;
+                    }
+                }
+
+                if ($idsToResolve !== []) {
+                    InventoryAlert::withoutGlobalScopes()
+                        ->whereIn('id', $idsToResolve)
+                        ->update([
+                            'is_resolved' => true,
+                            'resolved_at' => now(),
+                        ]);
+                }
+            });
     }
 
     /**
