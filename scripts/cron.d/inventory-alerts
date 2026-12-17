@@ -1,0 +1,17 @@
+# Ежедневная генерация алертов остатков и истекающих API-ключей.
+# Работает напрямую через системный cron, не зависит от Laravel schedule:run.
+#
+# Установка на сервере (один раз):
+#   sudo cp /var/www/products-backend/scripts/cron.d/inventory-alerts /etc/cron.d/inventory-alerts
+#   sudo chown root:root /etc/cron.d/inventory-alerts
+#   sudo chmod 644 /etc/cron.d/inventory-alerts
+#
+# Если на сервере также включён Laravel schedule:run, отключите дубль в .env:
+#   AUTOPLANNING_CREDENTIAL_NOTIFICATIONS_ENABLED=false
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+# Каждый день в 08:00 — обновить активные алерты и поставить уведомления.
+0 8 * * * www-data cd /var/www/products-backend && /usr/bin/php8.4 artisan inventory:generate-alerts >> /var/www/products-backend/storage/logs/inventory-alerts.log 2>&1

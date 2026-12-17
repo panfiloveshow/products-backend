@@ -88,11 +88,23 @@ class InventoryService
             }
         }
 
-        $alertsBySku = InventoryAlert::query()
+        $alertsQuery = InventoryAlert::query()
             ->whereIn('sku', $skus)
-            ->active()
+            ->active();
+
+        if ($integrationIds !== []) {
+            $hasNullIntegration = $products->contains(fn (Product $product): bool => $product->integration_id === null);
+            $alertsQuery->where(function ($query) use ($integrationIds, $hasNullIntegration): void {
+                $query->whereIn('integration_id', $integrationIds);
+                if ($hasNullIntegration) {
+                    $query->orWhereNull('integration_id');
+                }
+            });
+        }
+
+        $alertsBySku = $alertsQuery
             ->get()
-            ->groupBy('sku');
+            ->groupBy(fn (InventoryAlert $alert): string => "{$alert->integration_id}:{$alert->sku}");
 
         return [
             'cost_price_by_sku' => $costPriceBySku,
@@ -144,7 +156,7 @@ class InventoryService
                 ->value('cost_price');
 
         $alerts = $usePreload
-            ? ($preloaded['alerts_by_sku'][$product->sku] ?? collect())
+            ? ($preloaded['alerts_by_sku']["{$product->integration_id}:{$product->sku}"] ?? collect())
             : $product->alerts()->active()->get();
 
         return [
@@ -504,11 +516,13 @@ class InventoryService
         return $suggestions;
     }
 
-    public static function invalidateStatsCache(?int $integrationId = null, ?string $marketplace = null): void
+    public static function invalidateStatsCache(?int $workspaceId = null, ?int $integrationId = null, ?string $marketplace = null): void
     {
+        $resolvedWorkspaceId = $workspaceId ?? \App\Support\CurrentWorkspace::id() ?? 0;
+
         \Illuminate\Support\Facades\Cache::forget("inventory_stats_{$integrationId}_{$marketplace}");
         \Illuminate\Support\Facades\Cache::forget('inventory_stats_all');
-        \Illuminate\Support\Facades\Cache::forget('inventory_overall_stats');
+        \Illuminate\Support\Facades\Cache::forget("inventory_overall_stats:{$resolvedWorkspaceId}");
     }
 
     public function getOverallStats(): array

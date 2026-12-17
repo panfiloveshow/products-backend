@@ -78,7 +78,13 @@ class Product extends Model
 
     public function alerts(): HasMany
     {
-        return $this->hasMany(InventoryAlert::class, 'sku', 'sku');
+        $relation = $this->hasMany(InventoryAlert::class, 'sku', 'sku');
+
+        if ($this->integration_id !== null) {
+            $relation->where('inventory_alerts.integration_id', $this->integration_id);
+        }
+
+        return $relation;
     }
 
     public function scopeMarketplace($query, string $marketplace)
